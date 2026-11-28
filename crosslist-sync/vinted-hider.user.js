@@ -1,13 +1,13 @@
 // ==UserScript==
 // @name         Mojo Crosslist - Vinted hider
 // @namespace    https://mojolists.com/
-// @version      0.3.4
+// @version      0.3.5
 // @description  Hides a Vinted listing when the Crosslist Sync program on this PC says its twin sold on eBay, and keeps Mojonator's Vinted links and cross-listed marks up to date.
 // @match        https://www.vinted.com/*
 // @grant        GM_xmlhttpRequest
 // @connect      127.0.0.1
 // @connect      api.github.com
-// @require      https://mojolists.com/mojonator-app/vinted-merge.js?v=141
+// @require      https://mojolists.com/mojonator-app/vinted-merge.js?v=142
 // @run-at       document-idle
 // @updateURL    https://raw.githubusercontent.com/mojolists/mojonator-app/main/crosslist-sync/vinted-hider.user.js
 // @downloadURL  https://raw.githubusercontent.com/mojolists/mojonator-app/main/crosslist-sync/vinted-hider.user.js
@@ -162,16 +162,40 @@
   async function pushMojonator(cfg, snap) {
     for (var attempt = 1; attempt <= 3; attempt++) {
       var got = await readData(cfg);
-      var rep = MojoVinted.syncAll(got.data, snap, { by: 'crosslist helper' });
+      var tag = 'crosslist helper ' + HVER + ' ' + (cfg.role === 'backup' ? 'backup' : 'main');
+      var rep = MojoVinted.syncAll(got.data, snap, { by: tag });
+      rep._items = got.data.items;
       if (!rep.changed) return rep;
       if (got.data.settings) got.data.settings.ghToken = '';
-      var msg = 'Vinted sync (crosslist helper): ' + (rep.runnerLinked + rep.autoLinked.length) + ' linked, ' + rep.crossMarked.length + ' marked eBay + Vinted, ' + rep.pending.length + ' to confirm, ' + rep.newSales.length + ' new sale(s)';
+      var msg = 'Vinted sync (' + tag + '): ' + (rep.runnerLinked + rep.autoLinked.length) + ' linked, ' + rep.crossMarked.length + ' marked eBay + Vinted, ' + rep.pending.length + ' to confirm, ' + rep.newSales.length + ' new sale(s)';
       var w = await gh(cfg.token, 'PUT', '/repos/' + cfg.repo + '/contents/data.json', { message: msg, content: b64(JSON.stringify(got.data, null, 2)), branch: 'main', sha: got.sha });
       if (w.status === 200 || w.status === 201) return rep;
       if (w.status !== 409 && w.status !== 422) throw new Error('GitHub write ' + w.status);
       await sleep(3000);
     }
     throw new Error('data.json kept changing');
+  }
+  /* 0.3.5 (2026-11-28): a listing run marks each eBay + Vinted pair a few minutes after the listing goes up, often from the other PC's
+     Chrome. A new Vinted listing whose title is live on eBay is therefore held here for 45 minutes and only reported ("Is this
+     cross-listed?") if Mojonator still has it parked in the confirm queue by then. Once the run's pair (or its Vinted-only record)
+     reaches Mojonator, the question is dropped without an alert. */
+  var HVER = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '0.3.5';
+  var UKEY = '__mojo_unsure_hold', HOLD = 45 * 60 * 1000;
+  function parked(rec) { return !!(rec && rec.vintedCreated && rec.vintedMatch === 'pending' && !rec.ebayItemId); }
+  function settleUnsure(fresh, items) {
+    var held = lget(UKEY, {}), t = Date.now(), send = [];
+    (fresh || []).forEach(function (u) { if (u && u.vintedId && !held[u.vintedId]) held[u.vintedId] = { u: u, at: t }; });
+    if (items) Object.keys(held).forEach(function (vid) {
+      var h = held[vid], rec = items.filter(function (y) { return String(y.vintedId) === String(vid); })[0];
+      if (rec && !parked(rec)) { delete held[vid]; return; } // marked by the run (pair or Vinted-only) - nothing to ask
+      if (t - h.at < HOLD) return;
+      var tw = rec ? MojoVinted.ebayTwin(items, rec.title) : { same: [] };
+      if (tw.same.length) { h.u.ebay = tw.same.map(function (it) { return { ebayItemId: String(it.ebayItemId), sku: it.sku || '' }; }); send.push(h.u); }
+      delete held[vid];
+    });
+    Object.keys(held).forEach(function (vid) { if (t - held[vid].at > 3 * 86400000) delete held[vid]; });
+    lset(UKEY, held);
+    return send;
   }
   function hashOf(snap) {
     var s = JSON.stringify([snap.wardrobe.map(function (o) { return [o.id, o.title, o.price, o.closed, o.hidden, o.reserved]; }), (snap.orders || []).map(function (o) { return [o.txId, o.status]; }), (snap.runner || []).length]);
@@ -198,9 +222,13 @@
           var rep = await pushMojonator(cfg, snap);
           st.hash = hash; st.synced = Date.now();
           out.sync = (rep.changed ? 'saved' : 'up to date') + ': ' + rep.listings + ' listings, ' + (rep.runnerLinked + rep.autoLinked.length) + ' linked, ' + rep.crossMarked.length + ' marked eBay + Vinted, ' + rep.pending.length + ' to confirm, ' + rep.newSales.length + ' new sale(s)';
-          out.marked = rep.crossMarked; out.unsure = rep.unsure;
+          out.marked = rep.crossMarked; var items = rep._items; delete rep._items;
+          out.unsure = settleUnsure(rep.unsure, items);
         } catch (e) { out.sync = 'FAILED ' + String(e.message || e); }
       }
+    }
+    if (cfg && cfg.token && cfg.repo && out.unsure === undefined && Object.keys(lget(UKEY, {})).length) {
+      try { out.unsure = settleUnsure([], (await readData(cfg)).data.items); } catch (e) {}
     }
     lset(XKEY, st);
     try { await local('POST', '/wardrobe', out); } catch (e) {}

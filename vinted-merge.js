@@ -18,7 +18,7 @@
        orders:[{txId,title,price,date,status}], runner:[{vintedId,ebayItemId,title,price,listedAt}] } */
 (function (root) {
   'use strict';
-  var VERSION = 'v8'; // v8: sold orders come from Vinted's messages (my_orders is gone), a bundle's items are matched by item id and its total is split (2026-11-27); v7: a Vinted-only listing (Mojo Lister Vinted checkbox) is ALWAYS its own new item, made before any title matching, and syncAll never auto-links by title (MOJO_VINTED_V7_NEWITEM, Doug 2026-11-18: a newly listed item is not the one that already exists); v6: a title match is never a link - only exact eBay item numbers are (2026-11-17); v5: syncAll() marks cross-listed items at once (MOJO_VINTED_V5_CROSSMARK); v2: listing photo URLs (vintedPhotos); v3: multi-copy items (quantity) split one copy per Vinted listing; v4: cross-listed items (crossStatus, MOJO_SYNC_V7_CROSSLIST)
+  var VERSION = 'v9'; // v9: a listing the other PC's helper parked in the confirm queue before the run's exact pair (or Vinted-only record) reached it is healed - the exact record wins (2026-11-28); v8: sold orders come from Vinted's messages (my_orders is gone), a bundle's items are matched by item id and its total is split (2026-11-27); v7: a Vinted-only listing (Mojo Lister Vinted checkbox) is ALWAYS its own new item, made before any title matching, and syncAll never auto-links by title (MOJO_VINTED_V7_NEWITEM, Doug 2026-11-18: a newly listed item is not the one that already exists); v6: a title match is never a link - only exact eBay item numbers are (2026-11-17); v5: syncAll() marks cross-listed items at once (MOJO_VINTED_V5_CROSSMARK); v2: listing photo URLs (vintedPhotos); v3: multi-copy items (quantity) split one copy per Vinted listing; v4: cross-listed items (crossStatus, MOJO_SYNC_V7_CROSSLIST)
   var STOP = {}; 'cd cds dvd dvds blu ray bluray the of a an and with new like good very used disc discs edition lot in to for by on movie movies album'.split(' ').forEach(function (w) { STOP[w] = 1; });
 
   function toks(s) {
@@ -105,6 +105,8 @@
     it.vUpdated = now;
   }
 
+  /* v9: a placeholder the sync made for a listing it could not place yet (no eBay number, waiting in the confirm queue). */
+  function isStray(it) { return !!(it && it.vintedCreated && it.vintedMatch === 'pending' && !it.ebayItemId && !isSold(it)); }
   function newPending(L, cands, why, now) {
     return {
       id: uid(), itemId: 'V-' + L.id, title: L.title || '', account: 'V', marketplace: 'Vinted', status: 'listed',
@@ -147,7 +149,9 @@
 
     // 1. Listing-runner records: exact eBay item number -> exact link.
     (snap.runner || []).forEach(function (r) {
-      var vid = String(r.vintedId || ''); if (!vid || byVid[vid]) return;
+      var vid = String(r.vintedId || ''); if (!vid) return;
+      var stray = byVid[vid];
+      if (stray && !isStray(stray)) return;
       var grp = byEbay[String(r.ebayItemId || '')] || [];
       var it = grp.filter(function (x) { return !x.vintedId && !isSold(x) && x.status !== 'bundled'; })[0];
       if (it && qty(it) > 1) it = splitCopy(items, it);
@@ -155,7 +159,14 @@
       var L = wardrobe[vid] || { id: vid, title: r.title, price: r.price, url: 'https://www.vinted.com/items/' + vid };
       L.listedAt = (r.listedAt || '').slice(0, 10) || L.listedAt;
       if (wardrobe[vid]) wardrobe[vid].listedAt = L.listedAt;
-      if (it) { convert(it, L, 'runner', now); byVid[vid] = it; taken[it.id] = 1; rep.runnerLinked++; }
+      if (it) {
+        if (stray) { // v9: the other PC's helper saw the listing first and parked it in the confirm queue - the exact pair wins
+          ['vintedPrice', 'vintedPhotos', 'vintedStatus', 'vintedLastSeen'].forEach(function (f) { if (stray[f] !== undefined && stray[f] !== '' && it[f] == null) it[f] = stray[f]; });
+          if (!L.listedAt && stray.vintedListedDate) L.listedAt = stray.vintedListedDate;
+          var si = items.indexOf(stray); if (si >= 0) items.splice(si, 1); rep.healed = (rep.healed || 0) + 1;
+        }
+        convert(it, L, 'runner', now); byVid[vid] = it; taken[it.id] = 1; rep.runnerLinked++;
+      }
     });
 
     // 2. Every listing on the Vinted profile.
@@ -240,7 +251,7 @@
       }
       it.vUpdated = now; rep.changed = true;
     });
-    if (rep.runnerLinked || rep.autoLinked.length || rep.pending.length || rep.removed || rep.deduped) rep.changed = true;
+    if (rep.runnerLinked || rep.autoLinked.length || rep.pending.length || rep.removed || rep.deduped || rep.healed) rep.changed = true;
     data.vintedSync = { at: now, by: opts.by || 'app', report: { listings: rep.listings, runnerLinked: rep.runnerLinked, auto: rep.autoLinked.length, pending: rep.pending.length, newSales: rep.newSales.length, updated: rep.updated, removed: rep.removed } };
     return rep;
   }
@@ -406,10 +417,20 @@
     var haveV = {}; data.items.forEach(function (it) { if (it.vintedId) haveV[String(it.vintedId)] = 1; });
     var wById = {}; (snap.wardrobe || []).forEach(function (L) { wById[String(L.id)] = L; });
     var newOwn = [];
+    var healedOwn = 0;
     (snap.vintedOnly || []).forEach(function (x) {
-      var vid = String(x.vintedId || ''); if (!vid || haveV[vid]) return; haveV[vid] = 1;
+      var vid = String(x.vintedId || ''); if (!vid) return;
       var L = wById[vid] || { id: vid, title: x.title, price: x.price, url: 'https://www.vinted.com/items/' + vid };
-      var it = newPending({ id: vid, title: L.title || x.title, url: L.url, listedAt: String(x.listedAt || L.listedAt || '').slice(0, 10) || today() }, [], '', rep0);
+      var it;
+      if (haveV[vid]) { // v9: already parked in the confirm queue by the other PC's helper -> it is this new item
+        it = data.items.filter(function (y) { return String(y.vintedId) === vid; })[0];
+        if (!isStray(it)) return;
+        healedOwn++;
+      } else {
+        haveV[vid] = 1;
+        it = newPending({ id: vid, title: L.title || x.title, url: L.url, listedAt: String(x.listedAt || L.listedAt || '').slice(0, 10) || today() }, [], '', rep0);
+        data.items.push(it);
+      }
       it.vintedMatch = 'new'; it.vintedCandidates = ''; it.vintedNew = true;
       it.vintedNote = 'New item listed on Vinted only - not any eBay listing with the same title';
       it.listedDate = it.vintedListedDate; it.vintedStatus = 'active';
@@ -418,7 +439,8 @@
       if (x.draftId) it.listerDraftId = String(x.draftId);
       if (x.upc) it.upc = String(x.upc);
       if (x.cost != null && x.cost !== '') it.cost = x.cost;
-      data.items.push(it); newOwn.push({ vintedId: vid, title: it.title, sku: it.sku || '' });
+      it.vUpdated = rep0;
+      newOwn.push({ vintedId: vid, title: it.title, sku: it.sku || '' });
     });
     var o2 = {}; Object.keys(opts || {}).forEach(function (k) { o2[k] = opts[k]; });
     if (o2.autoMatch === undefined) o2.autoMatch = false; // v7: a title match goes to the confirm queue, it is never a link
@@ -440,7 +462,7 @@
       var l = vo[String(it.vintedId)]; if (l.sku && !it.sku) { it.sku = l.sku; it.location = l.sku; }
     });
     var ownIds = {}; newOwn.forEach(function (n) { ownIds[n.vintedId] = 1; }); (snap.vintedOnly || []).forEach(function (x) { ownIds[String(x.vintedId)] = 1; });
-    rep.newOwn = newOwn; if (newOwn.length) rep.changed = true;
+    rep.newOwn = newOwn; rep.healedOwn = healedOwn; if (newOwn.length) rep.changed = true;
     rep.crossMarked = marked; rep.unsure = (prep.unsure || []).filter(function (u) { return !ownIds[String(u.vintedId)]; }); // a known new item is not a 'maybe cross-listed' question
     if (marked.length) rep.changed = true;
     return rep;

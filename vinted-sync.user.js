@@ -5,7 +5,7 @@
 // @description  Reads your Vinted listings and sold orders and writes them into Mojonator's data.json (mojolists/mojonator) — Vinted channel.
 // @author       Mojolists
 // @match        https://www.vinted.com/*
-// @require      https://mojolists.com/mojonator-app/vinted-merge.js?v=141
+// @require      https://mojolists.com/mojonator-app/vinted-merge.js?v=142
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
