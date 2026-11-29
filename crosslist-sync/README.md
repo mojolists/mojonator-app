@@ -44,6 +44,16 @@ Easiest set-up: copy the main PC's `config.json` unchanged and start the program
 (`crosslist-sync.exe --backup --live`). In the backup role the program ignores `healthcheck_url` and pings only
 `backup_healthcheck_url` (blank by default).
 
+## 0.3.5 (2026-11-29) - a Vinted sale takes ONE copy off a multi-quantity eBay listing
+- A cross-listed item whose eBay listing has more than one copy (e.g. qty 2 after a second identical disc came in) now loses
+  exactly one copy when the Vinted copy sells: 2 -> 1, checked on eBay afterwards. One copy left still goes to 0 as before.
+  (ReviseInventoryStatus Quantity is the new AVAILABLE quantity - eBay adds QuantitySold back itself.)
+- The success alert says so: "One copy taken off eBay (quantity 2 -> 1) and checked - 1 still for sale there."
+- Backup PC: before acting it looks for the main PC's "Sold on Vinted, off eBay" alert for that title and does nothing if it is
+  there, so a 2 -> 1 is never repeated as 1 -> 0. If it cannot read the alert history and the listing still has more than one
+  copy, it alerts instead of changing anything.
+- The backstop no longer skips multi-copy listings with an alert - it takes one copy off the same way.
+
 ## 0.3.4 (2026-11-27) - Vinted bundles: every item comes off eBay
 A Vinted bundle sale email shows only its first item, so only that one came off eBay. Now three more signals catch
 every item of a Vinted sale, and each acts only on an exact Mojonator pair (listing-runner link, Doug-confirmed link,

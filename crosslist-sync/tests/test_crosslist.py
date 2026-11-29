@@ -30,6 +30,11 @@ class FakeEbay:
     def item_state(self, item_id, follow=3):
         return dict(self.items.get(str(item_id), {'id': str(item_id), 'status': 'Active', 'available': 1, 'title': ''}))
     def zero(self, item_id): self.zeroed.append(str(item_id)); self.items[str(item_id)] = {'id': str(item_id), 'status': 'Active', 'available': 0, 'title': ''}; return 'quantity set to 0'
+    def take_one(self, item_id, available):
+        if available > 1:
+            self.took = getattr(self, 'took', []) + [(str(item_id), available)]
+            self.items[str(item_id)] = {'id': str(item_id), 'status': 'Active', 'available': available - 1, 'title': ''}; return 'quantity %d -> %d' % (available, available - 1)
+        return self.zero(item_id)
 class FakeMail:
     def __init__(self): self.raws = []
     def sale_emails(self, days=3): return list(self.raws)
@@ -295,9 +300,11 @@ s.cycle(); assert len(s.ebay.zeroed) == 2
 s = make4(); s.ebay.items[str(P2['ebayItemId'])] = {'id': str(P2['ebayItemId']), 'status': 'Completed', 'available': 0, 'title': ''}
 s.ebay.items[str(P3['ebayItemId'])] = {'id': str(P3['ebayItemId']), 'status': 'Active', 'available': 0, 'title': ''}
 s.cycle(); assert not s.ebay.zeroed and not sent, sent
-# ... a listing with more copies is never zeroed - alert only
+# ... 0.3.5: a listing with more copies loses ONE copy (3 -> 2), never zeroed, and says so
 s = make4(); s.ebay.items[str(P2['ebayItemId'])] = {'id': str(P2['ebayItemId']), 'status': 'Active', 'available': 3, 'title': ''}
-s.cycle(); assert s.ebay.zeroed == [str(P3['ebayItemId'])] and any(t[0].startswith('Sold on Vinted - check eBay') and '3 available' in t[1] for t in sent), sent
+s.cycle(); assert s.ebay.zeroed == [str(P3['ebayItemId'])] and getattr(s.ebay, 'took', []) == [(str(P2['ebayItemId']), 3)] and s.ebay.items[str(P2['ebayItemId'])]['available'] == 2, (s.ebay.zeroed, getattr(s.ebay, 'took', None))
+assert any('One copy taken off eBay' in t[1] and '2 still for sale' in t[1] for t in sent), sent
+s.cycle(); assert getattr(s.ebay, 'took', []) == [(str(P2['ebayItemId']), 3)], 'only once'
 # ... an old sale is left alone
 for p in (P2, P3): p['saleDate'] = '2026-10-01'
 write_data(); s = make4(); s.cycle(); assert not s.ebay.zeroed and not sent

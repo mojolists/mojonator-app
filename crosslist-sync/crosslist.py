@@ -7,8 +7,8 @@ Every few minutes it:
   3. matches each sale to its Mojonator record (eBay item number / Vinted photo code)
      Only items MARKED as cross-listed in Mojonator are ever changed. A sale of an unmarked item whose title is
      also live on the other site gets an alert naming that listing - never an automatic end/hide (0.3.1).
-  4. watch mode: logs and alerts what it WOULD do.  live mode: sets the eBay listing to
-     quantity 0, or queues a Vinted "hide" for the browser helper (vinted-hider.user.js)
+  4. watch mode: logs and alerts what it WOULD do.  live mode: takes ONE copy off the eBay listing
+     (quantity 1 -> 0, or e.g. 2 -> 1 on a multi-quantity listing - 0.3.5), or queues a Vinted "hide" for the browser helper (vinted-hider.user.js)
   5. pings the outside watchdog (healthchecks.io)
 
 A second copy can run on another PC with "role": "backup".  The backup looks at every sale again
@@ -23,7 +23,7 @@ import urllib.error, urllib.parse, urllib.request
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '0.3.4'
+VERSION = '0.3.5'
 BASE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, 'frozen', False) else __file__))
 CONFIG_FILE = os.path.join(BASE, 'config.json')
 STATE_FILE = os.path.join(BASE, 'state.json')
@@ -338,6 +338,14 @@ class Ebay:
             return {'id': cur, 'status': status, 'available': max(0, q - sold) if status == 'Active' else 0, 'title': html.unescape(xval(x, 'Title'))}
         return {'id': cur, 'status': 'Unknown', 'available': 0, 'title': ''}
 
+    def take_one(self, item_id, available):
+        """0.3.5 (Doug 2026-11-29): a Vinted sale removes ONE copy.  ReviseInventoryStatus Quantity is the new AVAILABLE
+        quantity (eBay adds QuantitySold back itself), so 2 available -> send 1.  One copy left -> zero()."""
+        if available > 1:
+            self.call('ReviseInventoryStatus', '<InventoryStatus><ItemID>%s</ItemID><Quantity>%d</Quantity></InventoryStatus>' % (item_id, available - 1))
+            return 'quantity %d -> %d' % (available, available - 1)
+        return self.zero(item_id)
+
     def zero(self, item_id):
         """Take a listing off sale: quantity 0 (out-of-stock control keeps the listing); falls back to ending it."""
         try:
@@ -533,23 +541,33 @@ class Service:
             self.note('  Vinted sale: "%s" - eBay listing %s not for sale (%s), nothing to do%s' % (rec['title'][:60], st['id'], st['status'], ' (the main PC or you already handled it)' if self.backup else ''))
             self.ok_note('vinted', rec['title'], 'Sold on Vinted. The eBay listing is off sale (%s, 0 available)%s. Location %s.' % (st['status'], ' - checked by the %s' % self.pc if self.backup else '', rec['location'] or '?'), link, rec['id'])
             return 'already'
+        if self.backup:  # 0.3.5: the main PC may already have taken ONE copy off a multi-quantity listing (2 -> 1 still looks 'for sale')
+            got = self.alerts.recent_titles()
+            if got is not None and ('Sold on Vinted, off eBay: ' + (rec['title'] or '')[:45]) in got:
+                self.note('  Vinted sale: "%s" - the main PC already took a copy off eBay %s, nothing to do' % (rec['title'][:60], st['id']))
+                return 'already'
+            if got is None and st['available'] > 1:
+                self.tell('Sold on Vinted - check eBay: ' + rec['title'][:45], 'Sold on Vinted. The eBay listing has %d available and the %s cannot tell if the X51 already took a copy off, so nothing was changed. Make sure it shows one less. Location %s.' % (st['available'], self.pc, rec['location'] or '?'), click=link, key='bmulti:' + rec['id'], high=True)
+                return 'unchecked'
         if self.live:
             try:
-                res = self.ebay.zero(st['id']); after = self.ebay.item_state(st['id'], follow=0)
-                if after['available'] > 0: raise RuntimeError('still shows %d available' % after['available'])
+                want = st['available'] - 1
+                res = self.ebay.take_one(st['id'], st['available']); after = self.ebay.item_state(st['id'], follow=0)
+                if after['available'] > want: raise RuntimeError('still shows %d available (wanted %d)' % (after['available'], want))
                 self.note('  Vinted sale: "%s" -> eBay %s: %s (checked)' % (rec['title'][:60], st['id'], res))
                 self.act('zero-ebay', rec, st['id'], res)
                 if self.backup:
                     self.tell('BACKUP took it off eBay: ' + rec['title'][:50], 'Sold on Vinted. The X51 had not taken it off eBay after %d min, so the %s did (%s). Check the X51.' % (float(self.cfg.get('backup_delay_minutes', 20)), self.pc, res), click=link, key='bzero:' + rec['id'], high=True)
                 else:
-                    self.ok_note('vinted', rec['title'], 'Sold on Vinted. eBay listing set to out of stock and checked. Location %s.' % (rec['location'] or '?'), link, rec['id'])
+                    self.ok_note('vinted', rec['title'], ('Sold on Vinted. eBay listing set to out of stock and checked. Location %s.' % (rec['location'] or '?')) if want < 1 else
+                                 ('Sold on Vinted. One copy taken off eBay (%s) and checked - %d still for sale there. Location %s.' % (res, want, rec['location'] or '?')), link, rec['id'])
                 return 'zeroed'
             except Exception as e:
                 self.act('zero-ebay', rec, st['id'], 'FAILED ' + str(e)[:150])
                 self.tell('End on eBay: ' + rec['title'][:60], 'Sold on Vinted. Taking it off eBay FAILED (%s). End the eBay listing yourself.' % str(e)[:120], click=link, key='zero:' + rec['id'], high=True)
                 return 'failed'
         else:
-            self.note('  Vinted sale: "%s" -> WOULD set eBay %s to quantity 0' % (rec['title'][:60], st['id']))
+            self.note('  Vinted sale: "%s" -> WOULD take one copy off eBay %s (%d available)' % (rec['title'][:60], st['id'], st['available']))
             self.act('zero-ebay', rec, st['id'], 'watch-only')
             self.tell('Sold on Vinted: ' + rec['title'][:60], 'Watch-only: end the eBay listing yourself. Location %s.' % (rec['location'] or '?'), click=link, key='w-vinted:' + rec['id'])
             return 'watch'
@@ -749,12 +767,6 @@ class Service:
                 self.note('  %s: "%s" - linked to eBay %s by title only, NOT changed - alert' % (why, rec['title'][:60], st['id']))
                 self.tell('Sold on Vinted - on eBay too? ' + rec['title'][:45], 'Sold on Vinted (%s). Mojonator links it to live eBay listing %s by title only, so nothing was changed. End it only if it is the same item. Location %s.' % (why, st['id'], rec['location'] or '?'),
                           click='https://www.ebay.com/itm/' + st['id'], key='bstitle:' + rid, high=True)
-                continue
-            if st['available'] > 1:
-                done[rid] = now()
-                self.note('  %s: "%s" - eBay %s still has %d available, NOT changed (more than one copy) - alert' % (why, rec['title'][:60], st['id'], st['available']))
-                self.tell('Sold on Vinted - check eBay: ' + rec['title'][:45], 'Sold on Vinted (%s). The eBay listing still has %d available, so nothing was changed. Take one copy off eBay. Location %s.' % (why, st['available'], rec['location'] or '?'),
-                          click='https://www.ebay.com/itm/' + st['id'], key='bsmulti:' + rid, high=True)
                 continue
             self.note('Vinted sale (%s): %s - still live on eBay %s' % (why, rec['title'][:70], st['id']))
             self.sold_on('vinted', rec, why)
