@@ -18,7 +18,7 @@
        orders:[{txId,title,price,date,status}], runner:[{vintedId,ebayItemId,title,price,listedAt}] } */
 (function (root) {
   'use strict';
-  var VERSION = 'v9'; // v9: a listing the other PC's helper parked in the confirm queue before the run's exact pair (or Vinted-only record) reached it is healed - the exact record wins (2026-11-28); v8: sold orders come from Vinted's messages (my_orders is gone), a bundle's items are matched by item id and its total is split (2026-11-27); v7: a Vinted-only listing (Mojo Lister Vinted checkbox) is ALWAYS its own new item, made before any title matching, and syncAll never auto-links by title (MOJO_VINTED_V7_NEWITEM, Doug 2026-11-18: a newly listed item is not the one that already exists); v6: a title match is never a link - only exact eBay item numbers are (2026-11-17); v5: syncAll() marks cross-listed items at once (MOJO_VINTED_V5_CROSSMARK); v2: listing photo URLs (vintedPhotos); v3: multi-copy items (quantity) split one copy per Vinted listing; v4: cross-listed items (crossStatus, MOJO_SYNC_V7_CROSSLIST)
+  var VERSION = 'v10'; // v10: a deleted Vinted listing never flips an item that is still live on eBay to 'sourced' - it goes back to eBay-only (2026-12-04); v9: a listing the other PC's helper parked in the confirm queue before the run's exact pair (or Vinted-only record) reached it is healed - the exact record wins (2026-11-28); v8: sold orders come from Vinted's messages (my_orders is gone), a bundle's items are matched by item id and its total is split (2026-11-27); v7: a Vinted-only listing (Mojo Lister Vinted checkbox) is ALWAYS its own new item, made before any title matching, and syncAll never auto-links by title (MOJO_VINTED_V7_NEWITEM, Doug 2026-11-18: a newly listed item is not the one that already exists); v6: a title match is never a link - only exact eBay item numbers are (2026-11-17); v5: syncAll() marks cross-listed items at once (MOJO_VINTED_V5_CROSSMARK); v2: listing photo URLs (vintedPhotos); v3: multi-copy items (quantity) split one copy per Vinted listing; v4: cross-listed items (crossStatus, MOJO_SYNC_V7_CROSSLIST)
   var STOP = {}; 'cd cds dvd dvds blu ray bluray the of a an and with new like good very used disc discs edition lot in to for by on movie movies album'.split(' ').forEach(function (w) { STOP[w] = 1; });
 
   function toks(s) {
@@ -144,6 +144,9 @@
       ((it.relist && it.relist.prevIds) || []).forEach(function (p) { (byEbay[String(p)] = byEbay[String(p)] || []).push(it); });
     });
     var wardrobe = {}; (snap.wardrobe || []).forEach(function (L) { wardrobe[String(L.id)] = L; });
+    var onPurpose = {}; // v10: Vinted ids that a delete/hide run removed on purpose (tools write localStorage __mojo_vinted_removed)
+    (snap.removedOnPurpose || []).forEach(function (v) { onPurpose[String(v)] = 1; });
+    try { if (typeof localStorage !== 'undefined') JSON.parse(localStorage.getItem('__mojo_vinted_removed') || '[]').forEach(function (v) { onPurpose[String(v && v.id || v)] = 1; }); } catch (e) { }
     var taken = {};
     var before = {}; items.forEach(function (it) { if (it.vintedId || it.account === 'V') before[it.id] = JSON.stringify(it); });
 
@@ -235,7 +238,18 @@
         if (ebaySold(it)) { if (it.vintedStatus !== 'removed') { it.vintedStatus = 'removed'; if (it.crossStatus === 'sold-ebay-pending-vinted-hide') it.crossStatus = 'sold-ebay'; it.vUpdated = now; rep.removed++; } return; } // v4: its Vinted listing was deleted after the eBay sale
         if (isSold(it)) return;
         if (it.vintedStatus === 'removed') return;
-        it.vintedStatus = 'removed'; it.status = 'sourced'; it.vUpdated = now; rep.removed++;
+        // v10 (MOJO_VINTED_V10_NOSOURCED, Doug 2026-12-04): a Vinted listing that disappears without a sale never
+        // flips a record to 'sourced' when the item is still live on eBay - only the Vinted side is cleared.
+        var vidR = String(it.vintedId), purposely = !!onPurpose[vidR];
+        var onEbay = it.crossStatus === 'both' || (it.crossListedEbay && !it.crossStatus);
+        it.vintedStatus = 'removed'; it.vUpdated = now; rep.removed++;
+        it.vintedNote = purposely ? 'Vinted listing deleted on purpose ' + day : 'Vinted listing gone ' + day;
+        if (onEbay) {
+          if (it.account === 'V') { it.account = it.prevAccount || 'A'; it.marketplace = 'eBay'; if (it.prevAskingPrice != null && it.prevAskingPrice !== '') it.askingPrice = it.prevAskingPrice; if (it.prevListedDate) it.listedDate = it.prevListedDate; }
+          it.status = 'listed'; it.crossStatus = 'ebay-only';
+        } else if (it.status !== 'bundled') {
+          it.status = 'sourced'; // not live on eBay either: on hand, listed nowhere
+        }
       });
     }
 
