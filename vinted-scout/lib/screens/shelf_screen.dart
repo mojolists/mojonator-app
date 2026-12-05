@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../settings.dart';
+import '../share_log.dart';
 import '../shelf/price_db.dart';
 import '../shelf/shelf_engine.dart';
 
@@ -330,10 +331,7 @@ class _ShelfScreenState extends State<ShelfScreen> {
     );
   }
 
-  Widget _errorCard(String text) => Card(
-        color: Theme.of(context).colorScheme.errorContainer,
-        child: Padding(padding: const EdgeInsets.all(12), child: SelectableText(text)),
-      );
+  Widget _errorCard(String text) => ErrorCard(text, what: 'Shelf check error');
 
   List<Widget> _reportView(BuildContext context, ShelfReport r) {
     final tt = Theme.of(context).textTheme;

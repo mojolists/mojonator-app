@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../comps/comp_engine.dart';
 import '../settings.dart';
+import '../share_log.dart';
 
 /// Price check for one eBay or Vinted listing: opened from the share sheet
 /// ("Mojo Comps") or by pasting a link / item number.
@@ -173,14 +174,7 @@ class _CompsScreenState extends State<CompsScreen> {
               padding: const EdgeInsets.only(top: 8),
               child: Text(_status, style: Theme.of(context).textTheme.bodySmall),
             ),
-          if (_error != null)
-            Card(
-              color: Theme.of(context).colorScheme.errorContainer,
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: SelectableText(_error!),
-              ),
-            ),
+          if (_error != null) ErrorCard(_error!, what: 'Mojo Comps error'),
           if (r != null) ..._reportView(context, r),
         ],
       ),

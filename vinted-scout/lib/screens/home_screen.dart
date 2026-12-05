@@ -8,6 +8,7 @@ import '../comps/share_bridge.dart';
 import '../models.dart';
 import '../scanner.dart';
 import '../settings.dart';
+import '../share_log.dart';
 import 'comps_screen.dart';
 import 'history_screen.dart';
 import 'result_card.dart';
@@ -278,6 +279,15 @@ class _HomeScreenState extends State<HomeScreen> {
           style: Theme.of(context).textTheme.bodySmall,
         ),
       ),
+      if (r.fatalError != null || errors.isNotEmpty)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: FilledButton.tonalIcon(
+            icon: const Icon(Icons.share, size: 18),
+            label: const Text('Share log'),
+            onPressed: () => shareLog(context, 'scan log', _log.join('\n')),
+          ),
+        ),
       if (deals.isEmpty && border.isEmpty && r.fatalError == null)
         const Card(
           child: ListTile(
@@ -328,6 +338,11 @@ class _HomeScreenState extends State<HomeScreen> {
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                IconButton(
+                  tooltip: 'Share log',
+                  icon: const Icon(Icons.share, size: 18),
+                  onPressed: () => shareLog(context, 'scan log', _log.join('\n')),
+                ),
                 IconButton(
                   tooltip: 'Copy log',
                   icon: const Icon(Icons.copy, size: 18),
