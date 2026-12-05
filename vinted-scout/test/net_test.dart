@@ -20,6 +20,6 @@ void main() {
     expect(u.queryParameters['LH_ItemCondition'], '1000');
     expect(u.queryParameters['_sop'], '13');
     final used = EbayClient.soldSearchUri('x', compCondition: 'used');
-    expect(used.queryParameters['LH_ItemCondition'], '3000');
+    expect(used.queryParameters['LH_ItemCondition'], '3000|2750|4000|5000|6000');
   });
 }

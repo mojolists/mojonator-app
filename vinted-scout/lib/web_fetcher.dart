@@ -51,6 +51,82 @@ class WebFetcher {
         t.contains('reference #') && t.length < 1500;
   }
 
+  /// Loads [url] in the hidden browser, keeps polling [readyJs] (a JS
+  /// expression) every 2s until it is truthy, then returns the string result
+  /// of [resultJs]. Follows script-driven redirects (e.g. Vinted's
+  /// /session-refresh hop) because the same page keeps being polled.
+  /// Returns null if [readyJs] never became true.
+  Future<String?> evalWhenReady(
+    String url, {
+    required String readyJs,
+    required String resultJs,
+    Duration loadTimeout = const Duration(seconds: 30),
+    int polls = 15,
+  }) async {
+    final loaded = Completer<void>();
+    String? loadError;
+    final env = await _environment();
+    final headless = HeadlessInAppWebView(
+      webViewEnvironment: env,
+      initialUrlRequest: URLRequest(url: WebUri(url)),
+      initialSize: const Size(1280, 2400),
+      initialSettings: InAppWebViewSettings(
+        javaScriptEnabled: true,
+        useOnLoadResource: false,
+        mediaPlaybackRequiresUserGesture: true,
+        transparentBackground: true,
+      ),
+      onLoadStop: (controller, uri) {
+        if (uri != null) lastUrl = uri.toString();
+        if (!loaded.isCompleted) loaded.complete();
+      },
+      onReceivedError: (controller, request, error) {
+        if (request.isForMainFrame == true) {
+          loadError = error.description;
+          if (!loaded.isCompleted) loaded.complete();
+        }
+      },
+    );
+    try {
+      await headless.run();
+      try {
+        await loaded.future.timeout(loadTimeout);
+      } on TimeoutException {
+        throw WebFetchException(
+            'Page did not finish loading in ${loadTimeout.inSeconds}s: $url');
+      }
+      if (loadError != null) {
+        throw WebFetchException('Page failed to load: $loadError');
+      }
+      String lastText = '';
+      for (var i = 0; i < polls; i++) {
+        final c = headless.webViewController;
+        if (c == null) break;
+        try {
+          final ready = await c.evaluateJavascript(source: '!!($readyJs)');
+          if (ready == true || ready.toString() == 'true') {
+            final r = await c.evaluateJavascript(source: resultJs);
+            return r?.toString();
+          }
+          final t = await c.evaluateJavascript(
+              source: 'document.body ? document.body.innerText.slice(0, 3000) : ""');
+          lastText = (t ?? '').toString();
+        } catch (_) {
+          // Page is mid-navigation (redirect); try again next poll.
+        }
+        await Future<void>.delayed(const Duration(seconds: 2));
+      }
+      if (isChallenge(lastText)) {
+        throw WebFetchException('Site showed a bot-check page that did not clear.');
+      }
+      return null;
+    } finally {
+      try {
+        await headless.dispose();
+      } catch (_) {}
+    }
+  }
+
   /// [readyWhen] — keep polling (up to [settlePolls] x 2s) until the page
   /// text matches it; useful for sites that render results after load.
   Future<String> pageText(
@@ -97,9 +173,14 @@ class WebFetcher {
       for (var i = 0; i < settlePolls; i++) {
         final c = headless.webViewController;
         if (c == null) break;
-        final r = await c.evaluateJavascript(
-            source: 'document.body ? document.body.innerText : ""');
-        final text = (r ?? '').toString();
+        String text = '';
+        try {
+          final r = await c.evaluateJavascript(
+              source: 'document.body ? document.body.innerText : ""');
+          text = (r ?? '').toString();
+        } catch (_) {
+          // Page is mid-navigation (e.g. Vinted's session-refresh hop).
+        }
         if (text.trim().isNotEmpty && !isChallenge(text)) {
           if (readyWhen == null || readyWhen.hasMatch(text)) return text;
         }
