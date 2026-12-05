@@ -18,7 +18,7 @@
        orders:[{txId,title,price,date,status}], runner:[{vintedId,ebayItemId,title,price,listedAt}] } */
 (function (root) {
   'use strict';
-  var VERSION = 'v10'; // v10: a deleted Vinted listing never flips an item that is still live on eBay to 'sourced' - it goes back to eBay-only (2026-12-04); v9: a listing the other PC's helper parked in the confirm queue before the run's exact pair (or Vinted-only record) reached it is healed - the exact record wins (2026-11-28); v8: sold orders come from Vinted's messages (my_orders is gone), a bundle's items are matched by item id and its total is split (2026-11-27); v7: a Vinted-only listing (Mojo Lister Vinted checkbox) is ALWAYS its own new item, made before any title matching, and syncAll never auto-links by title (MOJO_VINTED_V7_NEWITEM, Doug 2026-11-18: a newly listed item is not the one that already exists); v6: a title match is never a link - only exact eBay item numbers are (2026-11-17); v5: syncAll() marks cross-listed items at once (MOJO_VINTED_V5_CROSSMARK); v2: listing photo URLs (vintedPhotos); v3: multi-copy items (quantity) split one copy per Vinted listing; v4: cross-listed items (crossStatus, MOJO_SYNC_V7_CROSSLIST)
+  var VERSION = 'v11'; // v11: a runner record whose eBay listing Mojonator hasn't seen yet gets a stub eBay record at once (2026-12-05); v10: a deleted Vinted listing never flips an item that is still live on eBay to 'sourced' - it goes back to eBay-only (2026-12-04); v9: a listing the other PC's helper parked in the confirm queue before the run's exact pair (or Vinted-only record) reached it is healed - the exact record wins (2026-11-28); v8: sold orders come from Vinted's messages (my_orders is gone), a bundle's items are matched by item id and its total is split (2026-11-27); v7: a Vinted-only listing (Mojo Lister Vinted checkbox) is ALWAYS its own new item, made before any title matching, and syncAll never auto-links by title (MOJO_VINTED_V7_NEWITEM, Doug 2026-11-18: a newly listed item is not the one that already exists); v6: a title match is never a link - only exact eBay item numbers are (2026-11-17); v5: syncAll() marks cross-listed items at once (MOJO_VINTED_V5_CROSSMARK); v2: listing photo URLs (vintedPhotos); v3: multi-copy items (quantity) split one copy per Vinted listing; v4: cross-listed items (crossStatus, MOJO_SYNC_V7_CROSSLIST)
   var STOP = {}; 'cd cds dvd dvds blu ray bluray the of a an and with new like good very used disc discs edition lot in to for by on movie movies album'.split(' ').forEach(function (w) { STOP[w] = 1; });
 
   function toks(s) {
@@ -159,6 +159,18 @@
       var it = grp.filter(function (x) { return !x.vintedId && !isSold(x) && x.status !== 'bundled'; })[0];
       if (it && qty(it) > 1) it = splitCopy(items, it);
       if (!it) { var multi = grp.filter(function (x) { return qty(x) > 1; })[0]; if (multi) it = splitCopy(items, multi); }
+      // v11 (MOJO_VINTED_V11_STUB, Doug 2026-12-05): the eBay sync can lag the listing by hours, so a runner record whose
+      // eBay item number is not in Mojonator yet gets a stub eBay record right away - the pair is known at listing time and a
+      // quick Vinted sale is still caught (Sloe Gin 366859980087 sold on Vinted 3h after listing, before the eBay sync saw it).
+      // The eBay sync later finds this record by item number and only marks it live on both (crossListingSeen) - no duplicate.
+      if (!it && !grp.length && r.ebayItemId) {
+        var rt = String(r.title || ''), sm = rt.match(/ - ([A-Z0-9]{2,6}(?: [A-Z0-9]+)?)\s*$/), skuS = sm ? sm[1] : '';
+        it = { id: uid(), itemId: String(r.ebayItemId), ebayItemId: String(r.ebayItemId), title: sm ? rt.slice(0, sm.index) : rt,
+          account: 'A', marketplace: 'eBay', status: 'listed', quantity: 1, sku: skuS, location: skuS, category: 'Other', cost: '', source: '',
+          purchaseDate: '', tags: [], custom: {}, notes: '', askingPrice: '', listedDate: (r.listedAt || '').slice(0, 10), salePrice: '', saleDate: '',
+          ebayFees: '', shipCost: '', crossStatus: 'both', stubFromRunner: day };
+        items.push(it); byEbay[String(r.ebayItemId)] = [it];
+      }
       var L = wardrobe[vid] || { id: vid, title: r.title, price: r.price, url: 'https://www.vinted.com/items/' + vid };
       L.listedAt = (r.listedAt || '').slice(0, 10) || L.listedAt;
       if (wardrobe[vid]) wardrobe[vid].listedAt = L.listedAt;
