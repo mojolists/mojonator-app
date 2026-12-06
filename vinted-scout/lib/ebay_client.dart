@@ -38,12 +38,45 @@ class EbayClient {
   /// A sold listing line like "Sold Oct 29, 2026".
   static final RegExp soldLine = RegExp(r'Sold\s+[A-Z][a-z]{2}\s+\d{1,2},\s+\d{4}');
 
+  /// Text that means eBay sent us to its sign-in page instead of results.
+  static final RegExp _signInPage = RegExp(
+      r'Sign in to your account|Email or username\s+Continue',
+      caseSensitive: false);
+
+  static const signInMessage =
+      'eBay asked to sign in before showing sold results. Open Settings, tap '
+      '"Sign in to eBay", sign in once, then scan again.';
+
+  /// True if this error means eBay wants the user signed in.
+  static bool isSignInError(Object e) => e.toString().contains('asked to sign in');
+
+  static bool _isNetworkBlip(String msg) =>
+      msg.contains('ERR_NAME_NOT_RESOLVED') ||
+      msg.contains('ERR_INTERNET_DISCONNECTED') ||
+      msg.contains('ERR_NETWORK_CHANGED') ||
+      msg.contains('ERR_CONNECTION') ||
+      msg.contains('ERR_TIMED_OUT') ||
+      msg.contains('did not finish loading');
+
+  Future<String> _browserText(Uri uri) async {
+    final ready = RegExp('${soldLine.pattern}|${_signInPage.pattern}',
+        caseSensitive: false);
+    try {
+      return await web.pageText(uri.toString(), readyWhen: ready);
+    } on WebFetchException catch (e) {
+      // Phone networks drop out for a moment (DNS errors, stalls): one retry.
+      if (!_isNetworkBlip(e.message)) rethrow;
+      await Future<void>.delayed(const Duration(seconds: 4));
+      return await web.pageText(uri.toString(), readyWhen: ready);
+    }
+  }
+
   Future<String> soldSearchText(String query,
       {required String compCondition, int maxChars = 9000}) async {
     final uri = soldSearchUri(query, compCondition: compCondition);
     String text;
     try {
-      text = await web.pageText(uri.toString(), readyWhen: soldLine);
+      text = await _browserText(uri);
     } on WebFetchException catch (e) {
       throw EbayException('eBay: $e');
     } catch (e) {
@@ -54,6 +87,11 @@ class EbayClient {
       } on EbayException catch (e2) {
         throw EbayException('${e2.message} Embedded browser also failed: $e');
       }
+    }
+    final landed = web.lastUrl ?? '';
+    if (!soldLine.hasMatch(text) &&
+        (landed.contains('signin.ebay.') || _signInPage.hasMatch(text))) {
+      throw EbayException(signInMessage);
     }
     if (!soldLine.hasMatch(text)) {
       final preview = text.replaceAll(RegExp(r'\s+'), ' ').trim();

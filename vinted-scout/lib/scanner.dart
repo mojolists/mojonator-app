@@ -176,6 +176,10 @@ class Scanner {
             say('Stopping comps: eBay is bot-checking. Results so far are kept.');
             break;
           }
+          if (EbayClient.isSignInError(e)) {
+            say('Stopping comps: eBay wants you signed in (Settings > Sign in to eBay).');
+            break;
+          }
         } catch (e) {
           say('  Comp failed: $e');
           results.add(_errorResult(c, landed, shipping, soldUrl, detail, e.toString()));

@@ -23,6 +23,11 @@ class WebFetcher {
 
   /// On Windows, WebView2 must be given a writable user-data folder; the
   /// default is next to the exe, which is read-only under Program Files.
+  /// The shared WebView2 environment on Windows (null elsewhere). Visible
+  /// web views (e.g. the eBay sign-in screen) must use it too so they share
+  /// cookies with the hidden ones.
+  static Future<WebViewEnvironment?> environment() => _environment();
+
   static Future<WebViewEnvironment?> _environment() async {
     if (!Platform.isWindows) return null;
     _envInit ??= () async {

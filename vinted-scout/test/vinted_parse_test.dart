@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vinted_scout/ebay_client.dart';
 import 'package:vinted_scout/net.dart';
 import 'package:vinted_scout/vinted_client.dart';
 
@@ -54,5 +55,11 @@ void main() {
     final r = HttpResult(200, '<html><title>Session refresh</title></html>',
         Uri.parse('https://www.vinted.com/session-refresh?ref_url=%2Fcatalog'));
     expect(VintedClient.isSessionRefresh(r), isTrue);
+  });
+
+  test('eBay sign-in error is recognised and is not "no sold listings"', () {
+    final e = EbayException(EbayClient.signInMessage);
+    expect(EbayClient.isSignInError(e), isTrue);
+    expect(e.message.contains('no sold listings'), isFalse);
   });
 }
