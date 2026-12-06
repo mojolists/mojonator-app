@@ -81,6 +81,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          OutlinedButton.icon(
+            icon: const Icon(Icons.login),
+            label: const Text('Sign in to eBay'),
+            onPressed: () async {
+              final ok = await Navigator.of(context).push<bool>(
+                  MaterialPageRoute(builder: (_) => const EbaySignInScreen()));
+              if (ok == true && context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                    content: Text('eBay sign-in saved for comps.')));
+              }
+            },
+          ),
+          Text(
+            'If comps say eBay asked to sign in, sign in here once with any eBay account.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 20),
           Text('Claude', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           TextField(
@@ -241,23 +258,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               hintText: 'e.g. "Always comp Criterion even under \$8" or "Skip anime"',
               border: OutlineInputBorder(),
             ),
-          ),
-          const SizedBox(height: 20),
-          OutlinedButton.icon(
-            icon: const Icon(Icons.login),
-            label: const Text('Sign in to eBay'),
-            onPressed: () async {
-              final ok = await Navigator.of(context).push<bool>(
-                  MaterialPageRoute(builder: (_) => const EbaySignInScreen()));
-              if (ok == true && context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                    content: Text('eBay sign-in saved for comps.')));
-              }
-            },
-          ),
-          Text(
-            'If comps say eBay asked to sign in, sign in here once with any eBay account.',
-            style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 24),
           FilledButton(onPressed: _save, child: const Text('Save')),

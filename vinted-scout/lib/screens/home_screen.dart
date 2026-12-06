@@ -10,6 +10,7 @@ import '../scanner.dart';
 import '../settings.dart';
 import '../share_log.dart';
 import 'comps_screen.dart';
+import 'ebay_signin_screen.dart';
 import 'history_screen.dart';
 import 'result_card.dart';
 import 'settings_screen.dart';
@@ -79,6 +80,15 @@ class _HomeScreenState extends State<HomeScreen> {
     final shared = await ShareBridge.takeInitial();
     if (shared != null && mounted) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _openComps(shared));
+    }
+  }
+
+  Future<void> _openEbaySignIn() async {
+    final ok = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(builder: (_) => const EbaySignInScreen()));
+    if (ok == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('eBay sign-in saved. Run the scan again.')));
     }
   }
 
@@ -222,6 +232,17 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      icon: const Icon(Icons.login, size: 18),
+                      label: const Text('Sign in to eBay (for comps)'),
+                      onPressed: running ? null : _openEbaySignIn,
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Text(
                     _summaryLine(s),
                     style: Theme.of(context).textTheme.bodySmall,
@@ -279,6 +300,18 @@ class _HomeScreenState extends State<HomeScreen> {
           style: Theme.of(context).textTheme.bodySmall,
         ),
       ),
+      if (r.log.any((l) => l.contains('wants you signed in')))
+        Card(
+          color: Theme.of(context).colorScheme.errorContainer,
+          child: ListTile(
+            leading: const Icon(Icons.login),
+            title: const Text('eBay wants you signed in before it shows sold prices.'),
+            trailing: FilledButton(
+              onPressed: _openEbaySignIn,
+              child: const Text('Sign in'),
+            ),
+          ),
+        ),
       if (r.fatalError != null || errors.isNotEmpty)
         Align(
           alignment: Alignment.centerLeft,
