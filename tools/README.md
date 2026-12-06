@@ -44,7 +44,7 @@ Drafts with Mojo Lister's **Vinted** box checked never go in the eBay file. Uplo
 Picture Services and writes a `vinted-*.json` job file (copy in `Mojo Lister\data\exports\`). Doug says when to list.
 - Jobs carry `vintedOnly: true` + `draftId` — no eBay listing, so no ebayQty check and nothing to end on eBay.
 - REQUIRED last step for these too: put each one in the mark-run file as `{ "vintedOnly": true, "vintedId", "draftId", "sku", "upc", "title", "price", "cost" }`. Mojonator then makes it its OWN new record (vinted-merge v7). A new item is never the eBay listing with the same title, even an identical tape - an identical copy going to eBay is handled by Doug raising that listing's quantity.
-- Price is exactly what Doug typed (no floor, no $4.99 math).
+- Price is what Doug typed (no floor, no $4.99 math), rounded to the nearest whole dollar.
 - Conditions: Like New -> New without tags, Very Good -> Very good, Good -> Good, Brand New -> New with tags, Acceptable -> flagged.
 - Before `start()`: view each main photo against the title, check edition/UPC against the case photo, fill any
   `needs` (missing SKU, DVD/Blu-ray catalogId, Acceptable grade), then set `photosChecked: true` per job.
@@ -67,3 +67,6 @@ So a run is not finished until its pairs are in Mojonator:
 
 Items ended on eBay after the run (moved, not cross-listed) get the same link; they simply are not marked "eBay + Vinted".
 The Chrome helper (crosslist-sync/vinted-hider.user.js) repeats this from the runner's records within 15 minutes as a backstop.
+
+
+**Prices (rule from Dec 6, 2026):** the runner rounds every Vinted price to the nearest whole dollar (half up, minimum $1) before posting, whatever price a job carries, so no cents ever reach Vinted.

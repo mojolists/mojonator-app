@@ -19,13 +19,13 @@
      - conditions (Doug 2026-11-14): like new -> New without tags (1); very good -> Very good (2); good -> Good (3); sealed/new -> New with tags (6)
      - the eBay SKU is appended to the end of every title as " - SKU" (Vinted has no SKU field; he reads it
        off the sale when printing the label). Rule from 2026-11-08, new listings only — existing ones untouched
-     - package size Small (1); price as given (he sets it); at most one listing per minute (default 60 s)
+     - package size Small (1); price rounded to the nearest whole dollar (always, Dec 6 2026); at most one listing per minute (default 60 s)
      - results: localStorage '__vrun' {done:[{e,v,n}],errors:[…]} (read by the Mojonator Vinted Sync userscript)
        and '__mojo_vinted_log' [{vintedId, ebayItemId, title, price, listedAt}] — the sync links each new
        listing to its Mojonator item by eBay item number within a minute (decision 4: written at list time).
    Description style he accepted: eBay title as first line + UPC + tracklist + "Original case with front and back inserts."
    v3 VINTED-ONLY jobs (Mojo Lister 0.8.22 "Vinted" checkbox, exported by Upload All as a vinted-*.json job file):
-     { vintedOnly:true, draftId:'d-…', sku, title, description, price (exact, as Doug typed), condition, media, catalogId, upc, photos, photosChecked }
+     { vintedOnly:true, draftId:'d-…', sku, title, description, price (rounded to the nearest whole dollar), condition, media, catalogId, upc, photos, photosChecked }
      No eBay listing exists, so ebayItemId/ebayQty are not required and nothing is ended on eBay. photosChecked stays
      false in the file — set it true per job only after the main photo is checked against the title. DVD/Blu-ray jobs
      arrive with catalogId null. These descriptions carry NO case line (Doug swaps broken cases). Results also go to
@@ -38,6 +38,8 @@
   var RUN_KEY = '__vrun', LOG_KEY = '__mojo_vinted_log', CAP_KEY = '__vcap';
   var timer = null;
 
+  // Rule (Doug, Dec 6 2026): every Vinted price is a whole dollar, rounded to the nearest (half up), whatever price a job carries.
+  function wholeDollar(p) { var n = Number(p); if (!isFinite(n) || n <= 0) throw new Error('bad price ' + p); return Math.max(1, Math.floor(n + 0.5 + 1e-9)); }
   function load(k, d) { try { var v = JSON.parse(localStorage.getItem(k) || 'null'); return v == null ? d : v; } catch (e) { return d; } }
   function saveK(k, v) { localStorage.setItem(k, JSON.stringify(v)); }
   function uuid() { return (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, function () { return (Math.random() * 16 | 0).toString(16); })); }
@@ -74,6 +76,7 @@
   }
 
   function listOne(job) {
+    job.price = wholeDollar(job.price);
     var media = job.media || 'CD', cat = job.catalogId || CATALOG[media];
     if (!cat) return Promise.reject(new Error('no Vinted catalog id for ' + media + ' — run captureCatalog() once'));
     var cond = COND[String(job.condition || 'very good').toLowerCase()];
@@ -88,7 +91,7 @@
     return job.photos.reduce(function (p, u, i) { return p.then(function () { return uploadPhoto(u, i, tu).then(function (j) { ids.push(j.id); }); }); }, Promise.resolve())
       .then(function () {
         var body = { item: { id: null, currency: 'USD', temp_uuid: tu, title: job.title, description: job.description, brand_id: null, brand: null, catalog_id: cat, isbn: null, ai_photo: false,
-          price: String(Number(job.price).toFixed(2)), package_size_id: 1, shipment_prices: { domestic: null }, color_ids: [],
+          price: String(wholeDollar(job.price).toFixed(2)), package_size_id: 1, shipment_prices: { domestic: null }, color_ids: [],
           assigned_photos: ids.map(function (id) { return { id: id, orientation: 0, ai_detected: false, digital_source_type: [], c2pa_read_error: 'other' }; }),
           measurement_length: null, measurement_width: null, item_attributes: [{ code: 'condition', ids: [cond] }], manufacturer: null, manufacturer_labelling: null },
           push_up: false, parcel: null, upload_session_id: tu };
