@@ -278,7 +278,9 @@ class _HomeScreenState extends State<HomeScreen> {
           'has Claude pick the candidates worth comping, pulls the real eBay '
           'Sold Items results for each, and reads the price trend. A deal means '
           'at least \$3 profit after eBay fees, label and packaging, '
-          'counting the Vinted price with fee and tax (no Vinted shipping).',
+          'counting the Vinted price with fee and tax (no Vinted shipping), priced off '
+          'the latest sale or two, with at least 3 sales of that edition in 90 days '
+          '(6 for cassettes).',
           style: Theme.of(context).textTheme.bodyMedium,
         ),
       );

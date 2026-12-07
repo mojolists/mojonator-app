@@ -181,13 +181,14 @@ RULES
 2. Match condition: a sealed Vinted item is comped against Brand New / sealed sales only; a "Very good" Vinted item against Pre-Owned sales only.
 3. Buyer total = item price + delivery charge (free delivery = +0). Always report totals.
 4. CRITICAL - read the TREND, not the median: list the sales in date order (newest first) and look at where the price is heading. If the newest sales are stepping down from older ones, the current level is the most recent one or two sales, not the window's middle. If they are stepping up or flat, say so.
-5. Verdict "deal" only if the CURRENT selling level (buyer total) is at or above the "eBay level needed" given below, which leaves the reseller his target profit after eBay fees (13.6% + \$0.40), a \$4.39 label, \$1 packaging and his cost. "borderline" if it is within about \$1.20 under that level, or the level is cleared on only one thin/old comp. Otherwise "no". If the text contains no usable same-edition comps, verdict "no" with reason "no usable comps" and current_level null.
-6. Caveats to raise: single or stale comp, softening price, unclear edition, Vinted seller with few reviews, title/condition mismatch (e.g. listed Very good but described as sealed).
+5. Sales count: a "deal" needs at least the number of same-edition sales in the last 90 days given below (6 for cassettes, 3 for other formats). Fewer means "borderline" at most.
+6. Verdict "deal" only if the CURRENT selling level (buyer total) is at or above the "eBay level needed" given below, which leaves the reseller his target profit after eBay fees (13.6% + \$0.40), a \$4.39 label, \$1 packaging and his cost. "borderline" if it is within about \$1.20 under that level, or the level is cleared on only one thin/old comp. Otherwise "no". If the text contains no usable same-edition comps, verdict "no" with reason "no usable comps" and current_level null.
+7. Caveats to raise: single or stale comp, softening price, unclear edition, Vinted seller with few reviews, title/condition mismatch (e.g. listed Very good but described as sealed).
 
 Return ONLY JSON:
 {"comps":[{"date":"Oct 29, 2026","title":"...","price":0.0,"shipping":0.0,"total":0.0,"condition":"Brand New|Pre-Owned|New (Other)","same_edition":true}],
  "trend":"<one line>","current_level":<number or null>,"verdict":"deal|borderline|no","reason":"<one or two lines>","caveats":["..."]}
-List at most 12 comps, newest first, same-edition ones first.''';
+List every same-edition sale from the last 90 days (up to 20), newest first, then up to 5 other comps. Give each sale's real date.''';
 
   Future<Map<String, dynamic>> readComps({
     required Candidate c,
@@ -212,11 +213,18 @@ Format searched: ${l.format}
 Vinted condition: ${l.condition}
 Price: \$${l.price.toStringAsFixed(2)} (\$${l.inclPrice.toStringAsFixed(2)} incl. fee); his cost with tax: \$${landedCost.toStringAsFixed(2)}
 eBay level needed for \$${targetProfit.toStringAsFixed(2)} profit: \$${levelNeeded.toStringAsFixed(2)}
+Same-edition sales needed in the last 90 days: ${CompChecks.minSales(l.format)} (today is ${_today()})
 Comp against: ${c.compCondition == 'sealed' ? 'sealed / Brand New sales' : 'Pre-Owned sales'}
 $desc${extraRules.trim().isEmpty ? '' : 'Extra rules from the reseller:\n${extraRules.trim()}\n'}
 EBAY SOLD ITEMS SEARCH TEXT (query: ${c.ebayQuery})
 $ebayText''';
     final text = await _ask(_compSystem, user, maxTokens: 6000);
     return _extractJson(text);
+  }
+
+  static String _today() {
+    const m = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    final d = DateTime.now();
+    return '${m[d.month - 1]} ${d.day}, ${d.year}';
   }
 }

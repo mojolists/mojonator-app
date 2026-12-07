@@ -249,7 +249,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 8),
           Text(
             'Deal test: Vinted price with fee + 8.25% tax (no Vinted shipping) vs the newest same-edition eBay sold comps '
-            'including their shipping, after 13.6% + \$0.40 fees, \$4.39 label and \$1 packaging.',
+            'including their shipping, after 13.6% + \$0.40 fees, \$4.39 label and \$1 packaging. Priced off the latest sale or two; '
+            'needs 3 same-edition sales in 90 days (6 for cassettes).',
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 20),

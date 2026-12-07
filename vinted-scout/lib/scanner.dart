@@ -138,11 +138,18 @@ class Scanner {
               .whereType<Map<String, dynamic>>()
               .map(Comp.fromJson)
               .toList();
-          final level = (j['current_level'] is num)
+          final modelLevel = (j['current_level'] is num)
               ? (j['current_level'] as num).toDouble()
               : double.tryParse('${j['current_level']}');
+          // Price off the latest sale or two, never above what the model read.
+          final latest = CompChecks.latestLevel(comps);
+          final level = modelLevel == null
+              ? null
+              : (latest != null && latest < modelLevel ? latest : modelLevel);
+          final minSales = CompChecks.minSales(l.format);
+          final recent = CompChecks.recentCount(comps, DateTime.now());
           var verdict = _parseVerdict((j['verdict'] ?? '').toString());
-          // Re-apply the hard rule in code so the model can't drift.
+          // Re-apply the hard rules in code so the model can't drift.
           if (level != null) {
             final profit = DealMath.profit(level, landed);
             final clears = profit >= settings.targetProfit;
@@ -155,9 +162,18 @@ class Scanner {
           } else if (verdict == Verdict.deal) {
             verdict = Verdict.borderline;
           }
+          final tooFew = recent < minSales;
+          if (tooFew && verdict == Verdict.deal) verdict = Verdict.borderline;
           final caveats = ((j['caveats'] as List?) ?? const [])
               .map((e) => e.toString())
               .toList();
+          if (tooFew && verdict != Verdict.no) {
+            caveats.add('Only $recent same-edition sales in 90 days (needs $minSales)');
+          }
+          if (modelLevel != null && level != null && level < modelLevel) {
+            caveats.add('Priced off the latest sale${level == latest ? '' : 's'}: '
+                '\$${level.toStringAsFixed(2)}');
+          }
           if (detail != null && detail.sellerFeedbackCount < 5) {
             caveats.add('Vinted seller has only ${detail.sellerFeedbackCount} reviews');
           }
