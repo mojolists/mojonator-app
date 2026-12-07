@@ -26,7 +26,10 @@ ORDERS_XML = '''<GetOrdersResponse><Ack>Success</Ack><HasMoreOrders>false</HasMo
 class FakeEbay:
     def __init__(self): self.orders = []; self.items = {}; self.zeroed = []
     def token(self): return 't'
-    def orders_since(self, since): return list(self.orders)
+    def orders_since(self, since):
+        for o in self.orders:  # 0.3.6: an eBay sale of a one-copy listing leaves 0 available (unless a test set the listing up itself)
+            for iid, t in o[2]: self.items.setdefault(str(iid), {'id': str(iid), 'status': 'Active', 'available': 0, 'title': ''})
+        return list(self.orders)
     def item_state(self, item_id, follow=3):
         return dict(self.items.get(str(item_id), {'id': str(item_id), 'status': 'Active', 'available': 1, 'title': ''}))
     def zero(self, item_id): self.zeroed.append(str(item_id)); self.items[str(item_id)] = {'id': str(item_id), 'status': 'Active', 'available': 0, 'title': ''}; return 'quantity set to 0'

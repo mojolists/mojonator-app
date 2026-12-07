@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Mojo Crosslist - Vinted hider
 // @namespace    https://mojolists.com/
-// @version      0.3.7
-// @description  Hides a Vinted listing when the Crosslist Sync program on this PC says its twin sold on eBay, and keeps Mojonator's Vinted links and cross-listed marks up to date.
+// @version      0.3.8
+// @description  Hides a Vinted listing when the Crosslist Sync program on this PC says its twin sold on eBay, puts a spare copy back up on Vinted after a Vinted sale, and keeps Mojonator's Vinted links and cross-listed marks up to date.
 // @match        https://www.vinted.com/*
 // @grant        GM_xmlhttpRequest
 // @connect      127.0.0.1
@@ -75,6 +75,55 @@
     if (st === 'visible') throw new Error('still visible after hide');
     return { st: st, acted: true }; // hidden | closed (sold on Vinted) | gone (deleted)
   }
+  /* 0.3.8 (Doug 2026-12-07): "if one of these sells on Vinted, it goes back up on Vinted automatically". The program hands over a sold
+     Vinted listing whose eBay listing still has copies. This copies it as a NEW listing - same title (with the eBay SKU at the end),
+     description, photos, price and condition - and records the new listing against that eBay item number for Mojonator (the same
+     runner record a listing run writes), so the next sale of it is handled like any cross-listed sale. Done once per sold listing. */
+  var RKEY = '__mojo_relisted';
+  function uuid() { return crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, function () { return (Math.random() * 16 | 0).toString(16); }); }
+  function upHdrs(json) { var h = { 'Accept': 'application/json, text/plain, */*', 'X-CSRF-Token': csrf(), 'X-Upload-Form': 'true', 'Locale': 'en-US' }, a = anon(); if (a) h['X-Anon-Id'] = decodeURIComponent(a); if (json) h['Content-Type'] = 'application/json'; return h; }
+  function fail(msg, opt) { var e = new Error(msg); if (opt) { e.final = !!opt.final; e.stop = !!opt.stop; } return e; }
+  async function relist(job) {
+    var done = lget(RKEY, {});
+    if (done[job.soldId]) return done[job.soldId]; // already relisted (the report back may have been lost)
+    if (!csrf()) throw fail('not signed in to Vinted (no page token)', { stop: true });
+    var st = await isHidden(job.soldId);
+    if (st !== 'closed') throw fail('the sold Vinted listing shows as ' + st + ', not sold - nothing relisted', { final: true });
+    var r = await vfetch('/api/v2/item_upload/items/' + job.soldId, { headers: { accept: 'application/json' }, credentials: 'include' });
+    if (r.status === 403 || r.status === 429) throw fail('Vinted refused (' + r.status + ') - possible check page', { stop: true });
+    if (!r.ok) throw fail('reading the sold listing: HTTP ' + r.status);
+    var it = (await r.json()).item || {};
+    var title = String(it.title || job.title || '').replace(/ - [A-Z0-9]{2,6}(?: [A-Z0-9]+)?\s*$/, '').trim();
+    if (job.sku) title += ' - ' + job.sku;
+    var amount = Number((it.price && it.price.amount != null) ? it.price.amount : it.price);
+    if (!(amount > 0)) throw fail('the sold listing has no price', { final: true });
+    var price = String(Math.max(1, Math.round(amount)).toFixed(2)); // whole dollars only (Doug 2026-12-06)
+    var ph = (it.photos || []).slice().sort(function (a, b) { return (b.is_main ? 1 : 0) - (a.is_main ? 1 : 0) || (a.image_no || 0) - (b.image_no || 0); });
+    if (!ph.length) throw fail('the sold listing has no photos', { final: true });
+    var tu = uuid(), ids = [];
+    for (var i = 0; i < ph.length; i++) {
+      var b = await fetch(ph[i].full_size_url || ph[i].url).then(function (x) { if (!x.ok) throw fail('photo ' + x.status); return x.blob(); });
+      var fd = new FormData(); fd.append('photo[type]', 'item'); fd.append('photo[file]', new File([b], 'p' + i + '.jpg', { type: b.type || 'image/jpeg' })); fd.append('photo[temp_uuid]', tu);
+      var pr = await vfetch('/api/v2/photos', { method: 'POST', headers: upHdrs(false), body: fd, credentials: 'include' }), pt = await pr.text();
+      if (pr.status === 403 || pr.status === 429 || /<html/i.test(pt)) throw fail('photo upload refused (' + pr.status + ') - possible check page', { stop: true });
+      if (!pr.ok) throw fail('photo upload HTTP ' + pr.status);
+      ids.push(JSON.parse(pt).id);
+    }
+    var body = { item: { id: null, currency: 'USD', temp_uuid: tu, title: title, description: it.description || title, brand_id: null, brand: null, catalog_id: it.catalog_id, isbn: null, ai_photo: false,
+      price: price, package_size_id: it.package_size_id || 1, shipment_prices: { domestic: null }, color_ids: [],
+      assigned_photos: ids.map(function (id) { return { id: id, orientation: 0, ai_detected: false, digital_source_type: [], c2pa_read_error: 'other' }; }),
+      measurement_length: null, measurement_width: null, item_attributes: it.item_attributes || [], manufacturer: null, manufacturer_labelling: null },
+      push_up: false, parcel: null, upload_session_id: tu };
+    var cr = await vfetch('/api/v2/item_upload/items', { method: 'POST', headers: upHdrs(true), body: JSON.stringify(body), credentials: 'include' }), ct = await cr.text(), cj = null;
+    try { cj = JSON.parse(ct); } catch (e) { throw fail('create ' + cr.status + ' (not JSON - Vinted check page?)', { stop: true }); }
+    if (!cr.ok || !cj.item || !cj.item.id) throw fail('create ' + cr.status + ' ' + ct.slice(0, 120));
+    var newId = String(cj.item.id), photos = [];
+    try { var g = await vfetch('/api/v2/item_upload/items/' + newId, { headers: { accept: 'application/json' }, credentials: 'include' }); photos = (((await g.json()).item || {}).photos || []).map(function (p) { return p.full_size_url || p.url; }); } catch (e) {}
+    var lg = lget('__mojo_vinted_log', []); lg.push({ vintedId: newId, ebayItemId: String(job.ebayId), title: title, price: Number(price), listedAt: new Date().toISOString(), relistOf: String(job.soldId) }); lset('__mojo_vinted_log', lg);
+    var out = { newId: newId, title: title, photos: photos, at: Date.now() };
+    done[job.soldId] = out; Object.keys(done).forEach(function (k) { if (Date.now() - (done[k].at || 0) > 30 * 86400000) delete done[k]; }); lset(RKEY, done);
+    return out;
+  }
   /* 0.2.1: a tab left open for a long time can stop talking to the program (the page goes stale, or Chrome or
      Tampermonkey updates under it) and only a refresh fixed it. So the tab now refreshes itself: every ~30 minutes,
      or sooner if it cannot reach the program twice in a row. Never while a hide is running, never while Doug is
@@ -105,6 +154,14 @@
       try { var h = await hide(it.vintedId), st = h.st; await local('POST', '/done', { vintedId: it.vintedId, ok: st !== 'closed', acted: h.acted, detail: st === 'closed' ? 'already SOLD on Vinted' : st }); }
       catch (e) { try { await local('POST', '/done', { vintedId: it.vintedId, ok: false, detail: String(e.message || e) }); } catch (e2) {} break; } // stop on the first failure
       await sleep(20000 + Math.random() * 20000); // unhurried, like a person
+    }
+    var rl = (q && q.relist) || []; // 0.3.8
+    for (var k = 0; k < rl.length; k++) {
+      var job = rl[k];
+      try { var res = await relist(job); await local('POST', '/relisted', { soldId: job.soldId, ok: true, newId: res.newId, title: res.title, photos: res.photos });
+            var xs = lget(XKEY, {}); xs.at = 0; lset(XKEY, xs); } // link the new pair in Mojonator on this tick
+      catch (e) { try { await local('POST', '/relisted', { soldId: job.soldId, ok: false, final: !!e.final, detail: String(e.message || e) }); } catch (e2) {} if (e.stop) break; }
+      await sleep(60000 + Math.random() * 120000); // 1-3 minutes between listings, like every Vinted run
     }
     if (q && q.want_orders) { try { await quickOrders(); } catch (e) {} } // 0.3.4: a sale email just came in - read the whole order now
     try { await mojoSync(); } catch (e) {} // 0.3.0

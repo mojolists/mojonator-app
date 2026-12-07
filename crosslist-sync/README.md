@@ -109,3 +109,15 @@ multi-quantity listing (the Criterion Princess Bride). The program must KNOW whi
 
 Updating a PC: replace `crosslist-sync.exe` (close the window first, start it again after), and let Tampermonkey update the helper
 (or open `vinted-hider.user.js` from GitHub once and press Update). `/status` shows `version`, `live_ebay_unlinked`, `vinted_seen`.
+
+## 0.3.6 (2026-12-07) - a Vinted sale with spare copies on eBay goes straight back up on Vinted
+- Vinted sale of a cross-listed item: one copy comes off eBay as before. If the eBay listing still has copies after that, the
+  Chrome helper (vinted-hider.user.js 0.3.8) copies the sold Vinted listing as a new one - same title with the eBay SKU at the end,
+  description, photos, whole-dollar price and condition - and records the new listing against that eBay item number, so its own
+  sale is handled like any cross-listed sale. Alert: "Back up on Vinted: <title>". Once per sold listing; 1-3 min between relists.
+- A Vinted-only copy whose spare copies are on an eBay listing (Mojonator field `relistEbayItemId` on the Vinted record) is relisted
+  the same way when it sells; eBay is not changed (that copy was never counted there). Main PC only.
+- eBay sale of a cross-listed item when the eBay listing still has copies: the Vinted listing is left up (it is one of those copies).
+- Not in watch mode. Off switch: `"relist_on_vinted": false`. Delay after the sale: `relist_delay_minutes` (5).
+- Failure: retried once after 20 min, then a high alert "Relist on Vinted failed: <title>". Not done after 45 min: "Relist on Vinted waiting".
+- Tests: `python tests/test_relist.py path/to/data.json` (and the older tests/test_crosslist.py still pass).

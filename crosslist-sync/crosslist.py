@@ -23,7 +23,7 @@ import urllib.error, urllib.parse, urllib.request
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '0.3.5'
+VERSION = '0.3.6'
 BASE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, 'frozen', False) else __file__))
 CONFIG_FILE = os.path.join(BASE, 'config.json')
 STATE_FILE = os.path.join(BASE, 'state.json')
@@ -51,6 +51,8 @@ DEFAULT_CONFIG = {
     'backup_pc_name': 'data PC',
     'notify_success': True,                # 0.3.2: also send a (normal priority) alert when a cross-listed sale WAS handled
     'notify_every_sale': True,             # 0.3.3: also say so when a sale needed nothing (item is on one site only)
+    'relist_on_vinted': True,              # 0.3.6: a Vinted sale with copies still on eBay puts a copy straight back up on Vinted
+    'relist_delay_minutes': 5,             # 0.3.6: wait this long after the sale before relisting
 }
 
 PHOTO_RE = re.compile(r'images\d*\.vinted\.net/t[a-z]*/(\d+_[0-9a-fA-F]+_[A-Za-z0-9]+)/')
@@ -212,7 +214,9 @@ class Links:
                    # 0.3.4: an EXACT eBay <-> Vinted pair - made by the listing runner from the eBay item number, confirmed by Doug,
                    # or marked as live on both sites by Mojonator.  Never an old title-only link.
                    'exact': bool(it.get('ebayItemId')) and (it.get('vintedMatch') in ('runner', 'confirmed') or it.get('crossStatus') in ('both', 'sold-vinted')),
-                   'saleDate': str(it.get('saleDate') or '')[:10], 'ebayQty': it.get('ebayQty')}
+                   'saleDate': str(it.get('saleDate') or '')[:10], 'ebayQty': it.get('ebayQty'),
+                   # 0.3.6: a Vinted-only copy whose spare copies are on this eBay listing (set by hand / by Claude at Doug's word)
+                   'relistTo': str(it.get('relistEbayItemId') or '')}
             by_vinted.setdefault(rec['vintedId'], []).append(rec)
             ids = [rec['ebayItemId']] + [str(p) for p in ((it.get('relist') or {}).get('prevIds') or [])]
             for i in ids:
@@ -220,6 +224,14 @@ class Links:
             for u in it.get('vintedPhotos') or []:
                 m = PHOTO_RE.search(u)
                 if m: by_photo.setdefault(m.group(1), []).append(rec)
+            by_title.setdefault(norm_title(rec['title']), []).append(rec)
+        # 0.3.6: a copy the program just relisted on Vinted is known at once - Mojonator learns of it on the browser helper's next sync
+        for vid, t in list((self.state.get('relist_links') or {}).items()):
+            if vid in by_vinted: continue
+            rec = dict(t['rec']); n += 1
+            by_vinted.setdefault(vid, []).append(rec)
+            if rec.get('ebayItemId'): by_ebay.setdefault(rec['ebayItemId'], []).append(rec)
+            for c in t.get('codes') or []: by_photo.setdefault(c, []).append(rec)
             by_title.setdefault(norm_title(rec['title']), []).append(rec)
         self.by_ebay, self.by_photo, self.by_title, self.by_vinted, self.count = by_ebay, by_photo, by_title, by_vinted, n
 
@@ -444,7 +456,7 @@ class Service:
         self.cfg = cfg; self.dry = dry
         self.state = load_json(STATE_FILE, {}) if not dry else {}
         self.state.setdefault('orders', {}); self.state.setdefault('emails', {}); self.state.setdefault('sold', {})
-        self.state.setdefault('queue', []); self.state.setdefault('alerts', {})
+        self.state.setdefault('queue', []); self.state.setdefault('alerts', {}); self.state.setdefault('sold_v', {})
         self.alerts = Alerts(cfg, self.state); self.links = Links(cfg, self.state)
         self.ebay = Ebay(cfg); self.mail = Mail(cfg)
         self.report = []; self.started = now()
@@ -464,7 +476,7 @@ class Service:
     def save(self):
         if self.dry: return
         with lock:
-            for k in ('orders', 'emails', 'alerts'):  # keep the state file small
+            for k in ('orders', 'emails', 'alerts', 'sold_v'):  # keep the state file small
                 d = self.state[k]
                 if len(d) > 3000:
                     for key in sorted(d, key=lambda x: d[x] if isinstance(d[x], (int, float)) else 0)[:len(d) - 2000]: d.pop(key, None)
@@ -504,11 +516,15 @@ class Service:
     def sold_on(self, site, rec, ref):
         other = 'vinted' if site == 'ebay' else 'ebay'
         prev = self.state['sold'].get(rec['id'])
+        vk = '%s:%s' % (site, rec.get('vintedId') or '')
+        if not prev and rec.get('vintedId') and vk in self.state.setdefault('sold_v', {}):
+            return  # 0.3.6: the same Vinted listing already handled under another record id (a relist's temporary link vs Mojonator's record)
         if prev and prev.get('site') == other:
             self.tell('SOLD ON BOTH: ' + rec['title'][:60], 'Sold on eBay and on Vinted. Cancel the Vinted sale.', click=rec['vintedUrl'], key='double:' + rec['id'], high=True)
             self.act('double-sale', rec, rec['ebayItemId'], 'alerted'); return
         if prev: return
         self.state['sold'][rec['id']] = {'site': site, 'at': now(), 'ref': ref}
+        if rec.get('vintedId'): self.state.setdefault('sold_v', {})[vk] = now()
         if site == 'ebay': self.hide_on_vinted(rec)
         else: self.zero_on_ebay(rec)
 
@@ -517,6 +533,14 @@ class Service:
             self.note('  eBay sale: "%s" - Vinted listing already %s, nothing to do' % (rec['title'][:60], rec['vintedStatus']))
             self.ok_note('ebay', rec['title'], 'Sold on eBay. The Vinted listing was already %s. Location %s.' % (rec['vintedStatus'], rec['location'] or '?'), rec['vintedUrl'], rec['id'])
             return
+        if rec.get('ebayItemId'):  # 0.3.6: copies still on eBay after this sale -> the Vinted listing is one of them; leave it up
+            try: st = self.ebay.item_state(rec['ebayItemId'])
+            except Exception: st = None
+            if st and st['available'] >= 1:
+                self.note('  eBay sale: "%s" - eBay %s still has %d, Vinted listing left up' % (rec['title'][:60], st['id'], st['available']))
+                self.act('hide-vinted', rec, rec['ebayItemId'], 'not needed - %d still on eBay' % st['available'])
+                if self.live: self.ok_note('ebay', rec['title'], 'Sold on eBay. %d still for sale there, so the Vinted listing stays up. Location %s.' % (st['available'], rec['location'] or '?'), 'https://www.ebay.com/itm/' + st['id'], rec['id'])
+                return
         if self.live:
             with lock:
                 self.state['queue'].append({'vintedId': rec['vintedId'], 'title': rec['title'], 'url': rec['vintedUrl'], 'location': rec['location'], 'queued': now(), 'done': False, 'alerted': False, 'ebayId': rec['ebayItemId']})
@@ -528,6 +552,8 @@ class Service:
             self.tell('Sold on eBay: ' + rec['title'][:60], 'Watch-only: hide or delete it on Vinted yourself. Location %s.' % (rec['location'] or '?'), click=rec['vintedUrl'], key='w-ebay:' + rec['id'])
 
     def zero_on_ebay(self, rec):
+        if not rec['ebayItemId'] and rec.get('relistTo'):
+            return self.relist_twin(rec)
         if not rec['ebayItemId']:
             self.note('  Vinted sale: "%s" - not on eBay, nothing to do' % rec['title'][:60])
             self.seen_note('vinted', rec['title'], 'Sold on Vinted. Mojonator has it as a Vinted-only item, so there was nothing to take off eBay. Location %s.' % (rec.get('location') or '?'), rec['id'], rec.get('vintedUrl'))
@@ -560,7 +586,8 @@ class Service:
                     self.tell('BACKUP took it off eBay: ' + rec['title'][:50], 'Sold on Vinted. The X51 had not taken it off eBay after %d min, so the %s did (%s). Check the X51.' % (float(self.cfg.get('backup_delay_minutes', 20)), self.pc, res), click=link, key='bzero:' + rec['id'], high=True)
                 else:
                     self.ok_note('vinted', rec['title'], ('Sold on Vinted. eBay listing set to out of stock and checked. Location %s.' % (rec['location'] or '?')) if want < 1 else
-                                 ('Sold on Vinted. One copy taken off eBay (%s) and checked - %d still for sale there. Location %s.' % (res, want, rec['location'] or '?')), link, rec['id'])
+                                 ('Sold on Vinted. One copy taken off eBay (%s) and checked - %d still for sale there.%s Location %s.' % (res, want, ' A copy goes back up on Vinted shortly.' if self.relist_ok() else '', rec['location'] or '?')), link, rec['id'])
+                if want >= 1: self.queue_relist(rec, st['id'])
                 return 'zeroed'
             except Exception as e:
                 self.act('zero-ebay', rec, st['id'], 'FAILED ' + str(e)[:150])
@@ -571,6 +598,71 @@ class Service:
             self.act('zero-ebay', rec, st['id'], 'watch-only')
             self.tell('Sold on Vinted: ' + rec['title'][:60], 'Watch-only: end the eBay listing yourself. Location %s.' % (rec['location'] or '?'), click=link, key='w-vinted:' + rec['id'])
             return 'watch'
+
+    # ---- 0.3.6 (Doug 2026-12-07): "if one of these sells on Vinted, it goes back up on Vinted automatically".
+    #      When a Vinted copy sells and the eBay listing still has copies after one is taken off, the browser helper copies the
+    #      sold Vinted listing (same title/description/photos/price/condition, eBay SKU at the end of the title) as a new listing,
+    #      paired with that eBay listing.  Only the PC that handled the sale queues it, once per sold listing.  Never in watch mode.
+    def relist_ok(self): return self.live and bool(self.cfg.get('relist_on_vinted', True))
+
+    def queue_relist(self, rec, ebay_id):
+        if not self.relist_ok(): return False
+        sold = str(rec['vintedId'])
+        with lock:
+            rl = self.state.setdefault('relists', {})
+            if sold in rl: return False
+            sku = self.links.sku_of.get(str(ebay_id), '') or rec.get('location') or ''
+            rl[sold] = {'soldId': sold, 'ebayId': str(ebay_id), 'sku': sku, 'title': rec['title'], 'location': rec.get('location') or sku,
+                        'queued': now(), 'due': now() + float(self.cfg.get('relist_delay_minutes', 5)) * 60, 'done': False, 'alerted': False, 'newId': ''}
+        self.note('  Vinted sale: "%s" -> copy queued to go back up on Vinted (eBay %s still has copies)' % (rec['title'][:60], ebay_id))
+        self.act('relist-vinted', rec, ebay_id, 'queued')
+        return True
+
+    def relist_twin(self, rec):
+        """A Vinted-only copy sold; its spare copies are on eBay listing rec['relistTo'].  eBay is not changed (the sold copy was never
+        counted there) - one of the eBay copies goes up on Vinted, paired with that listing."""
+        try: st = self.ebay.item_state(rec['relistTo'])
+        except Exception as e:
+            self.tell('Check Vinted relist: ' + rec['title'][:50], 'Sold on Vinted (a Vinted-only copy). The eBay listing with the spare copies could not be checked (%s), so nothing was relisted.' % str(e)[:100],
+                      click='https://www.ebay.com/itm/' + rec['relistTo'], key='rlchk:' + rec['id']); return 'unchecked'
+        if st['available'] < 1 or self.backup or not self.relist_ok():
+            self.note('  Vinted sale: "%s" - Vinted-only copy; eBay %s has %d available%s' % (rec['title'][:60], st['id'], st['available'], '' if st['available'] < 1 else ', relist left to the main PC' if self.backup else ', relisting is off'))
+            self.seen_note('vinted', rec['title'], 'Sold on Vinted (its own copy, not on eBay). eBay listing %s has %d available - nothing changed on eBay.' % (st['id'], st['available']), rec['id'], rec.get('vintedUrl'))
+            return 'none'
+        self.queue_relist(rec, st['id'])
+        self.seen_note('vinted', rec['title'], 'Sold on Vinted (its own copy, not on eBay). eBay listing %s still has %d - one of those goes up on Vinted shortly. Location %s.' % (st['id'], st['available'], rec.get('location') or '?'), rec['id'], rec.get('vintedUrl'))
+        return 'relist'
+
+    def relisted(self, body):
+        """The browser helper reports a relist."""
+        sold = str(body.get('soldId') or ''); good = bool(body.get('ok')); new = str(body.get('newId') or '')
+        with lock:
+            j = (self.state.get('relists') or {}).get(sold)
+            if not j or j['done']: return
+            if good and new:
+                j['done'] = True; j['newId'] = new
+                codes = []
+                for u in body.get('photos') or []:
+                    m = PHOTO_RE.search(u or '')
+                    if m and m.group(1) not in codes: codes.append(m.group(1))
+                rec = {'id': 'relist-' + new, 'title': body.get('title') or j['title'], 'location': j['sku'], 'ebayItemId': j['ebayId'], 'vintedId': new,
+                       'vintedUrl': 'https://www.vinted.com/items/' + new, 'vintedStatus': 'active', 'crossStatus': 'both', 'status': 'listed', 'account': 'V',
+                       'exact': True, 'saleDate': '', 'ebayQty': None, 'relistTo': ''}
+                self.state.setdefault('relist_links', {})[new] = {'rec': rec, 'codes': codes, 'at': now()}
+                log('Vinted relist: "%s" sold listing %s -> new listing %s (paired with eBay %s)' % (j['title'][:60], sold, new, j['ebayId']))
+                record_action('relist-vinted', j['title'], j['ebayId'], new, 'relisted (from %s)' % sold)
+                self.alerts.send('Back up on Vinted: ' + j['title'][:50], 'Sold on Vinted and relisted from the spare copies (eBay %s). Same price. Location %s.' % (j['ebayId'], j['sku'] or '?'),
+                                 click='https://www.vinted.com/items/' + new, key='relisted:' + sold)
+            else:
+                log('Vinted relist of %s FAILED: %s' % (sold, body.get('detail')))
+                record_action('relist-vinted', j['title'], j['ebayId'], sold, 'FAILED ' + str(body.get('detail') or '')[:150])
+                j['tries'] = j.get('tries', 0) + 1
+                if j['tries'] >= 2 or body.get('final'):
+                    j['done'] = True
+                    self.alerts.send('Relist on Vinted failed: ' + j['title'][:45], 'Sold on Vinted; putting a spare copy back up did not work (%s). List it again yourself if you want it there. eBay %s, location %s.' % (str(body.get('detail') or '')[:100], j['ebayId'], j['sku'] or '?'),
+                                     click='https://www.vinted.com/items/' + sold, key='relistfail:' + sold, high=True)
+                else: j['due'] = now() + 20 * 60
+            self.save()
 
     # ---- 0.3.0: a sale Mojonator has not linked.  Search the other site's live listings for the same title.
     def wardrobe(self):
@@ -783,6 +875,15 @@ class Service:
                     q['alerted'] = True
                     self.alerts.send('Hide on Vinted: ' + q['title'][:60], 'Sold on eBay. The automatic hide has not happened in %d min. Hide or delete it on Vinted. Location %s.' % (mins, q.get('location') or '?'), click=q['url'], high=True)
             self.state['queue'] = [q for q in self.state['queue'] if not (q['done'] and now() - q['queued'] > 7 * 86400)]
+            rl = self.state.get('relists') or {}
+            for k, j in list(rl.items()):
+                if not j['done'] and not j.get('alerted') and now() - j['due'] > 45 * 60:
+                    j['alerted'] = True
+                    self.alerts.send('Relist on Vinted waiting: ' + j['title'][:45], 'Sold on Vinted; the spare copy has not gone back up after 45 min (Chrome helper on the %s?). eBay %s, location %s.' % (self.pc, j['ebayId'], j['sku'] or '?'),
+                                     click='https://www.vinted.com/items/' + k, key='relistwait:' + k, high=True)
+                if now() - j['queued'] > 14 * 86400: rl.pop(k, None)
+            ll = self.state.get('relist_links') or {}
+            for k in [k for k, t in ll.items() if now() - t['at'] > 3 * 86400]: ll.pop(k, None)
         seen = self.state.get('browser_seen', 0)
         if self.live and now() - seen > 20 * 60 and now() - self.started > 20 * 60:  # 20 min grace after start-up
             waiting = len([q for q in self.state['queue'] if not q['done']])
@@ -843,8 +944,10 @@ def make_handler(svc):
                 with lock:
                     svc.state['browser_seen'] = now()
                     q = [{'vintedId': x['vintedId'], 'title': x['title']} for x in svc.state['queue'] if not x['done']] if svc.live else []
+                    rl = [{'soldId': j['soldId'], 'ebayId': j['ebayId'], 'sku': j['sku'], 'title': j['title']} for j in (svc.state.get('relists') or {}).values()
+                          if not j['done'] and now() >= j['due']] if svc.relist_ok() else []
                     want = now() - (svc.state.get('want_orders') or 0) < 3 * 3600 and (svc.state.get('orders_at') or 0) < svc.state.get('want_orders', 0)
-                self._send(200, {'mode': svc.cfg.get('mode'), 'queue': q, 'version': VERSION, 'role': 'backup' if svc.backup else 'main', 'want_orders': bool(want)})
+                self._send(200, {'mode': svc.cfg.get('mode'), 'queue': q, 'relist': rl, 'version': VERSION, 'role': 'backup' if svc.backup else 'main', 'want_orders': bool(want)})
             elif self.path.startswith('/ghtoken'):  # 0.3.0: the browser helper keeps Mojonator's Vinted links up to date with this
                 g = svc.cfg.get('github', {})
                 self._send(200, {'token': g.get('token') or '', 'repo': g.get('repo') or '', 'role': 'backup' if svc.backup else 'main', 'version': VERSION})
@@ -904,6 +1007,12 @@ def make_handler(svc):
                         log('  marked cross-listed in Mojonator: %s (eBay %s, Vinted %s, %s)' % (str(mk.get('title'))[:60], mk.get('ebayItemId'), mk.get('vintedId'), mk.get('sku')))
                     svc.save()
                 self._send(200, {'ok': True, 'count': len(items)})
+            elif self.path.startswith('/relisted'):  # 0.3.6
+                try: body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
+                except Exception: body = {}
+                with lock: svc.state['browser_seen'] = now()
+                svc.relisted(body)
+                self._send(200, {'ok': True})
             elif self.path.startswith('/orders'):  # 0.3.4: recent Vinted sales with every item in each (from Vinted's messages)
                 try: body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
                 except Exception: body = {}
