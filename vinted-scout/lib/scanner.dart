@@ -4,6 +4,7 @@ import 'models.dart';
 import 'net.dart';
 import 'settings.dart';
 import 'vinted_client.dart';
+import 'deal_math.dart';
 
 typedef ProgressFn = void Function(String message);
 
@@ -71,8 +72,7 @@ class Scanner {
       // Pre-filter: cheap items and (optionally) already-reported ones.
       final seenIds = seen.map((e) => e.id).toSet();
       final pool = all.values.where((l) {
-        final landed = l.inclPrice + settings.shippingAssumption;
-        if (landed < settings.minLandedCost) return false;
+        if (l.inclPrice < settings.minVintedPrice) return false;
         if (settings.skipSeen && seenIds.contains(l.id)) return false;
         return true;
       }).toList();
@@ -82,8 +82,8 @@ class Scanner {
       final picks = await claude.pickCandidates(
         listings: pool,
         maxCandidates: settings.maxCandidates,
-        minLanded: settings.minLandedCost,
-        shippingAssumption: settings.shippingAssumption,
+        minPrice: settings.minVintedPrice,
+        targetProfit: settings.targetProfit,
         extraRules: settings.extraRules,
       );
       final candidates = <Candidate>[];
@@ -113,9 +113,10 @@ class Scanner {
         try {
           detail = await vinted.itemDetail(l.url);
         } catch (_) {}
-        final shipping =
-            detail?.freeShipping == true ? 0.0 : settings.shippingAssumption;
-        final landed = l.inclPrice + shipping;
+        // He doesn't pay Vinted shipping: cost is the incl. price plus tax.
+        const shipping = 0.0;
+        final landed = DealMath.cost(l.inclPrice);
+        final needed = DealMath.levelNeeded(landed, settings.targetProfit);
         final soldUrl =
             EbayClient.soldSearchUri(c.ebayQuery, compCondition: c.compCondition)
                 .toString();
@@ -127,6 +128,8 @@ class Scanner {
           final j = await claude.readComps(
             c: c,
             landedCost: landed,
+            levelNeeded: needed,
+            targetProfit: settings.targetProfit,
             ebayText: text,
             detail: detail,
             extraRules: settings.extraRules,
@@ -141,9 +144,14 @@ class Scanner {
           var verdict = _parseVerdict((j['verdict'] ?? '').toString());
           // Re-apply the hard rule in code so the model can't drift.
           if (level != null) {
-            final clears = level >= 2 * landed && level >= landed + 15;
+            final profit = DealMath.profit(level, landed);
+            final clears = profit >= settings.targetProfit;
+            final close = profit >= settings.targetProfit - 1;
             if (clears && verdict == Verdict.no) verdict = Verdict.borderline;
-            if (!clears && verdict == Verdict.deal) verdict = Verdict.borderline;
+            if (!clears && verdict == Verdict.deal) {
+              verdict = close ? Verdict.borderline : Verdict.no;
+            }
+            if (!close && verdict == Verdict.borderline) verdict = Verdict.no;
           } else if (verdict == Verdict.deal) {
             verdict = Verdict.borderline;
           }
@@ -168,7 +176,7 @@ class Scanner {
             detail: detail,
           ));
           say('  → ${verdict.name.toUpperCase()}'
-              '${level == null ? '' : ' (current level \$${level.toStringAsFixed(2)} vs landed \$${landed.toStringAsFixed(2)})'}');
+              '${level == null ? '' : ' (eBay now \$${level.toStringAsFixed(2)}, cost \$${landed.toStringAsFixed(2)}, profit \$${DealMath.profit(level, landed).toStringAsFixed(2)})'}');
         } on EbayException catch (e) {
           say('  eBay problem: $e');
           results.add(_errorResult(c, landed, shipping, soldUrl, detail, e.toString()));

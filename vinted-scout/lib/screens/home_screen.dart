@@ -277,8 +277,8 @@ class _HomeScreenState extends State<HomeScreen> {
           'Tap Scan. The app reads the newest Vinted listings for each format, '
           'has Claude pick the candidates worth comping, pulls the real eBay '
           'Sold Items results for each, and reads the price trend. A deal means '
-          'the current selling level is at least double the landed cost and '
-          '\$15 above it.',
+          'at least \$3 profit after eBay fees, label and packaging, '
+          'counting the Vinted price with fee and tax (no Vinted shipping).',
           style: Theme.of(context).textTheme.bodyMedium,
         ),
       );

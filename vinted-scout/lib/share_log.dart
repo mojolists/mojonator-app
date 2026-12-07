@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 
-const appVersion = '1.2.5';
+const appVersion = '1.2.6';
 
 /// Opens the phone's share sheet with a log or error text, so it can be
 /// sent straight to Claude (or anywhere else) in one tap.

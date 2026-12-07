@@ -18,7 +18,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _pages;
   late final TextEditingController _max;
   late final TextEditingController _ship;
-  late final TextEditingController _minLanded;
+  late final TextEditingController _minPrice;
+  late final TextEditingController _target;
   late final TextEditingController _rules;
   late final TextEditingController _newFormat;
   late final TextEditingController _newTerm;
@@ -36,7 +37,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _pages = TextEditingController(text: '${s.pagesPerSearch}');
     _max = TextEditingController(text: '${s.maxCandidates}');
     _ship = TextEditingController(text: s.shippingAssumption.toStringAsFixed(2));
-    _minLanded = TextEditingController(text: s.minLandedCost.toStringAsFixed(2));
+    _minPrice = TextEditingController(text: s.minVintedPrice.toStringAsFixed(2));
+    _target = TextEditingController(text: s.targetProfit.toStringAsFixed(2));
     _rules = TextEditingController(text: s.extraRules);
     _newFormat = TextEditingController();
     _newTerm = TextEditingController();
@@ -47,7 +49,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
-    for (final c in [_key, _model, _pages, _max, _ship, _minLanded, _rules, _newFormat, _newTerm]) {
+    for (final c in [_key, _model, _pages, _max, _ship, _minPrice, _target, _rules, _newFormat, _newTerm]) {
       c.dispose();
     }
     super.dispose();
@@ -60,7 +62,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     s.pagesPerSearch = (int.tryParse(_pages.text) ?? 2).clamp(1, 5);
     s.maxCandidates = (int.tryParse(_max.text) ?? 8).clamp(1, 20);
     s.shippingAssumption = (double.tryParse(_ship.text) ?? 5.0).clamp(0, 50);
-    s.minLandedCost = (double.tryParse(_minLanded.text) ?? 8.0).clamp(0, 500);
+    s.minVintedPrice = (double.tryParse(_minPrice.text) ?? 0.0).clamp(0, 500);
+    s.targetProfit = (double.tryParse(_target.text) ?? 3.0).clamp(0, 500);
     s.includeVeryGood = _veryGood;
     s.skipSeen = _skipSeen;
     s.extraRules = _rules.text;
@@ -222,22 +225,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
             children: [
               Expanded(
                 child: TextField(
-                  controller: _ship,
+                  controller: _target,
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
                   decoration: const InputDecoration(
-                      labelText: 'Assumed Vinted shipping (\$)',
-                      helperText: 'Added to the incl. price unless the listing is free-ship',
+                      labelText: 'Profit needed (\$)',
+                      helperText: 'After eBay fees, label, packaging',
                       border: OutlineInputBorder()),
                 ),
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: TextField(
-                  controller: _minLanded,
+                  controller: _minPrice,
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
                   decoration: const InputDecoration(
-                      labelText: 'Ignore under landed (\$)',
-                      helperText: 'Cheap commons are never worth comping',
+                      labelText: 'Skip Vinted under (\$)',
+                      helperText: '0 = comp items at any price',
                       border: OutlineInputBorder()),
                 ),
               ),
@@ -245,8 +248,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 8),
           Text(
-            'Deal test (fixed): eBay current selling level ≥ 2 × landed cost AND ≥ \$15 above it, '
-            'read from the newest same-edition sold comps including their shipping.',
+            'Deal test: Vinted price with fee + 8.25% tax (no Vinted shipping) vs the newest same-edition eBay sold comps '
+            'including their shipping, after 13.6% + \$0.40 fees, \$4.39 label and \$1 packaging.',
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 20),

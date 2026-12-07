@@ -28,8 +28,9 @@ class AppSettings {
   String model;
   int pagesPerSearch;
   int maxCandidates;
-  double shippingAssumption; // added to incl. price when listing isn't free-ship
-  double minLandedCost; // skip anything cheaper than this
+  double shippingAssumption; // Mojo Comps: used when a lot listing shows no shipping
+  double minVintedPrice; // skip Vinted listings cheaper than this (incl. fee)
+  double targetProfit; // profit after eBay fees, label and packaging
   bool includeVeryGood; // condition "Very good" (used) in addition to NWT/NWOT
   bool skipSeen; // skip items already reported in an earlier scan
   List<SearchSpec> searches;
@@ -41,7 +42,8 @@ class AppSettings {
     this.pagesPerSearch = 2,
     this.maxCandidates = 8,
     this.shippingAssumption = 5.0,
-    this.minLandedCost = 8.0,
+    this.minVintedPrice = 0.0,
+    this.targetProfit = 3.0,
     this.includeVeryGood = true,
     this.skipSeen = true,
     List<SearchSpec>? searches,
@@ -75,7 +77,8 @@ class SettingsStore {
         s.maxCandidates = (j['maxCandidates'] as num?)?.toInt() ?? s.maxCandidates;
         s.shippingAssumption =
             (j['shipping'] as num?)?.toDouble() ?? s.shippingAssumption;
-        s.minLandedCost = (j['minLanded'] as num?)?.toDouble() ?? s.minLandedCost;
+        s.minVintedPrice = (j['minPrice'] as num?)?.toDouble() ?? s.minVintedPrice;
+        s.targetProfit = (j['targetProfit'] as num?)?.toDouble() ?? s.targetProfit;
         s.includeVeryGood = j['includeVeryGood'] != false;
         s.skipSeen = j['skipSeen'] != false;
         s.extraRules = (j['extraRules'] ?? '').toString();
@@ -105,7 +108,8 @@ class SettingsStore {
         'pages': s.pagesPerSearch,
         'maxCandidates': s.maxCandidates,
         'shipping': s.shippingAssumption,
-        'minLanded': s.minLandedCost,
+        'minPrice': s.minVintedPrice,
+        'targetProfit': s.targetProfit,
         'includeVeryGood': s.includeVeryGood,
         'skipSeen': s.skipSeen,
         'extraRules': s.extraRules,

@@ -81,7 +81,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     return ListTile(
                       title: Text(it.title),
                       subtitle: Text(
-                        '$date · ${it.verdict.toUpperCase()} · landed \$${it.landedCost.toStringAsFixed(2)}'
+                        '$date · ${it.verdict.toUpperCase()} · cost \$${it.landedCost.toStringAsFixed(2)}'
                         '${it.currentLevel == null ? '' : ' · eBay \$${it.currentLevel!.toStringAsFixed(2)}'}'
                         ' · #${it.id}',
                       ),

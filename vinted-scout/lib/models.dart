@@ -1,6 +1,8 @@
 /// Data models for Vinted Scout.
 library;
 
+import 'deal_math.dart';
+
 class VintedListing {
   final int id;
   final String title;
@@ -129,6 +131,10 @@ class CandidateResult {
   });
 
   VintedListing get listing => candidate.listing;
+
+  /// eBay profit after fees, label and packaging at the current level.
+  double? get profit =>
+      currentLevel == null ? null : DealMath.profit(currentLevel!, landedCost);
 }
 
 class ScanResult {

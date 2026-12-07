@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'models.dart';
 import 'net.dart';
+import 'deal_math.dart';
 
 class ClaudeException implements Exception {
   final String message;
@@ -124,7 +125,9 @@ You help a US eBay media reseller (Blu-ray, 4K, CD, cassette) spot Vinted listin
 
 KEEP (worth comping): box sets, complete-series sets, OOP or boutique-label editions (Arrow, Criterion, Vinegar Syndrome, Scream/Shout Factory, Kino, Vestron, Severin, 88 Films, Indicator), collector/limited steelbooks (Manta Lab, Blufans, Zavvi, Best Buy exclusives), anime complete collections, multi-disc music boxes, sealed 80s-90s cassettes, limited modern cassette runs, audiobook cassette sets, rare hip-hop/metal/soundtrack cassettes, and anything priced far below what a sealed copy fetches.
 
-SKIP: landed cost under the minimum given; common titles (recent Disney/Pixar/kids, single TV seasons, current pop CDs, Taylor Swift / Target-exclusive variants, K-pop, bootleg-looking "sealed" tapes from sellers with many copies); untitled or vague listings ("Blu-ray movies", "Cassette tapes"); replacement cases; blank media; electronics, clothing, books, VHS, 8-track; mixed-condition bundles; region-B/UK imports; DVDs (he is not buying DVDs unless very valuable); items listed by a seller at obvious retail (e.g. a run of identical "\$40 Brand New Arrow" discs).
+He resells cheap media: a \$3 profit on a single item is a good buy, so cheap items count. Keep an item only if a same-edition copy plausibly sells on eBay (buyer total incl. shipping) for at least the level given for its price.
+
+SKIP: common titles (recent Disney/Pixar/kids, single TV seasons, current pop CDs, Taylor Swift / Target-exclusive variants, K-pop, bootleg-looking "sealed" tapes from sellers with many copies); untitled or vague listings ("Blu-ray movies", "Cassette tapes"); replacement cases; blank media; electronics, clothing, books, VHS, 8-track; mixed-condition bundles; region-B/UK imports; DVDs (he is not buying DVDs unless very valuable); items listed by a seller at obvious retail (e.g. a run of identical "\$40 Brand New Arrow" discs).
 
 For each pick, write the eBay Sold Items search query: the title words that identify the exact edition and format, including the label/edition words (e.g. "prestige manta lab steelbook", "burst angel complete collection blu-ray", "harry potter cassette 1-7 jim dale"). Set comp_condition to "sealed" when the Vinted condition is New with tags / New without tags or the title/description says sealed; "used" for Very good. A cassette must be comped against cassette sales, never CD.
 
@@ -133,13 +136,18 @@ Return ONLY compact JSON, no prose: {"candidates":[{"id":<vinted id>,"why":"<und
   Future<List<Map<String, dynamic>>> pickCandidates({
     required List<VintedListing> listings,
     required int maxCandidates,
-    required double minLanded,
-    required double shippingAssumption,
+    required double minPrice,
+    required double targetProfit,
     required String extraRules,
   }) async {
     final lines = listings.map((l) => l.compactLine).join('\n');
+    String need(double incl) =>
+        DealMath.levelNeeded(DealMath.cost(incl), targetProfit).toStringAsFixed(2);
+    final skip = minPrice > 0
+        ? ' Skip anything with an incl price under \$${minPrice.toStringAsFixed(2)}.'
+        : '';
     final user = '''
-Landed cost = the "incl" price + \$${shippingAssumption.toStringAsFixed(2)} shipping. Skip anything whose landed cost is under \$${minLanded.toStringAsFixed(2)}.
+His cost = the "incl" price + 8.25% tax (he pays no Vinted shipping). To make \$${targetProfit.toStringAsFixed(2)} after eBay fees, label and packaging, the eBay sale (buyer total incl. shipping) must reach about \$${need(2)} for a \$2 item, \$${need(5)} for \$5, \$${need(10)} for \$10 and \$${need(15)} for \$15.$skip
 ${extraRules.trim().isEmpty ? '' : 'Extra rules from the reseller:\n${extraRules.trim()}\n'}
 Pick up to $maxCandidates candidates from these ${listings.length} Vinted listings (id | format | condition | incl price | title):
 
@@ -173,7 +181,7 @@ RULES
 2. Match condition: a sealed Vinted item is comped against Brand New / sealed sales only; a "Very good" Vinted item against Pre-Owned sales only.
 3. Buyer total = item price + delivery charge (free delivery = +0). Always report totals.
 4. CRITICAL - read the TREND, not the median: list the sales in date order (newest first) and look at where the price is heading. If the newest sales are stepping down from older ones, the current level is the most recent one or two sales, not the window's middle. If they are stepping up or flat, say so.
-5. Verdict "deal" only if the CURRENT selling level is at least DOUBLE the Vinted landed cost AND at least \$15 above it. "borderline" if it is within about 10% of clearing that bar, or the bar is cleared on one thin/old comp. Otherwise "no". If the text contains no usable same-edition comps, verdict "no" with reason "no usable comps" and current_level null.
+5. Verdict "deal" only if the CURRENT selling level (buyer total) is at or above the "eBay level needed" given below, which leaves the reseller his target profit after eBay fees (13.6% + \$0.40), a \$4.39 label, \$1 packaging and his cost. "borderline" if it is within about \$1.20 under that level, or the level is cleared on only one thin/old comp. Otherwise "no". If the text contains no usable same-edition comps, verdict "no" with reason "no usable comps" and current_level null.
 6. Caveats to raise: single or stale comp, softening price, unclear edition, Vinted seller with few reviews, title/condition mismatch (e.g. listed Very good but described as sealed).
 
 Return ONLY JSON:
@@ -184,6 +192,8 @@ List at most 12 comps, newest first, same-edition ones first.''';
   Future<Map<String, dynamic>> readComps({
     required Candidate c,
     required double landedCost,
+    required double levelNeeded,
+    required double targetProfit,
     required String ebayText,
     required VintedItemDetail? detail,
     required String extraRules,
@@ -200,7 +210,8 @@ VINTED ITEM
 Title: ${l.title}
 Format searched: ${l.format}
 Vinted condition: ${l.condition}
-Price: \$${l.price.toStringAsFixed(2)} (\$${l.inclPrice.toStringAsFixed(2)} incl. fee); landed cost used for the test: \$${landedCost.toStringAsFixed(2)}
+Price: \$${l.price.toStringAsFixed(2)} (\$${l.inclPrice.toStringAsFixed(2)} incl. fee); his cost with tax: \$${landedCost.toStringAsFixed(2)}
+eBay level needed for \$${targetProfit.toStringAsFixed(2)} profit: \$${levelNeeded.toStringAsFixed(2)}
 Comp against: ${c.compCondition == 'sealed' ? 'sealed / Brand New sales' : 'Pre-Owned sales'}
 $desc${extraRules.trim().isEmpty ? '' : 'Extra rules from the reseller:\n${extraRules.trim()}\n'}
 EBAY SOLD ITEMS SEARCH TEXT (query: ${c.ebayQuery})

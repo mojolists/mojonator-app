@@ -36,9 +36,9 @@ class ResultCard extends StatelessWidget {
     final b = StringBuffer();
     b.writeln('${r.verdict.name.toUpperCase()}: ${l.title}');
     b.writeln('Vinted: ${_money(l.price)} / ${_money(l.inclPrice)} incl · '
-        'shipping ${_money(r.shippingAssumed)} · landed ${_money(r.landedCost)} · ${l.condition}');
+        'cost with tax ${_money(r.landedCost)} · ${l.condition}');
     if (r.currentLevel != null) {
-      b.writeln('eBay current level: ${_money(r.currentLevel)} — ${r.trend}');
+      b.writeln('eBay current level: ${_money(r.currentLevel)}, profit after fees ${_money(r.profit)} — ${r.trend}');
     }
     for (final c in r.comps) {
       b.writeln('  ${c.date} ${_money(c.total)} (${_money(c.price)} + ${_money(c.shipping)}) '
@@ -130,12 +130,11 @@ class ResultCard extends StatelessWidget {
               runSpacing: 4,
               children: [
                 _kv('Vinted', '${_money(l.price)} / ${_money(l.inclPrice)} incl'),
-                _kv('Shipping', _money(r.shippingAssumed)),
-                _kv('Landed', _money(r.landedCost), bold: true),
+                _kv('Cost w/ tax', _money(r.landedCost), bold: true),
                 if (r.currentLevel != null)
                   _kv('eBay now', _money(r.currentLevel), bold: true),
                 if (r.currentLevel != null)
-                  _kv('Spread', _money(r.currentLevel! - r.landedCost)),
+                  _kv('Profit', _money(r.profit), bold: true),
               ],
             ),
             if (r.trend.isNotEmpty) ...[
