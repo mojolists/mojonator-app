@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mojo Crosslist - Vinted hider
 // @namespace    https://mojolists.com/
-// @version      0.3.8
+// @version      0.3.9
 // @description  Hides a Vinted listing when the Crosslist Sync program on this PC says its twin sold on eBay, puts a spare copy back up on Vinted after a Vinted sale, and keeps Mojonator's Vinted links and cross-listed marks up to date.
 // @match        https://www.vinted.com/*
 // @grant        GM_xmlhttpRequest
@@ -83,12 +83,25 @@
   function uuid() { return crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, function () { return (Math.random() * 16 | 0).toString(16); }); }
   function upHdrs(json) { var h = { 'Accept': 'application/json, text/plain, */*', 'X-CSRF-Token': csrf(), 'X-Upload-Form': 'true', 'Locale': 'en-US' }, a = anon(); if (a) h['X-Anon-Id'] = decodeURIComponent(a); if (json) h['Content-Type'] = 'application/json'; return h; }
   function fail(msg, opt) { var e = new Error(msg); if (opt) { e.final = !!opt.final; e.stop = !!opt.stop; } return e; }
+  async function ownItems() {
+    var out = [];
+    for (var p = 1; p <= 20; p++) {
+      var r = await vfetch('/api/v2/wardrobe/' + MEMBER + '/items?page=' + p + '&per_page=96&order=newest_first', { headers: { accept: 'application/json' }, credentials: 'include' });
+      if (!r.ok) break;
+      var it = ((await r.json()).items) || []; out = out.concat(it); if (it.length < 96) break;
+    }
+    return out;
+  }
   async function relist(job) {
     var done = lget(RKEY, {});
     if (done[job.soldId]) return done[job.soldId]; // already relisted (the report back may have been lost)
     if (!csrf()) throw fail('not signed in to Vinted (no page token)', { stop: true });
     var st = await isHidden(job.soldId);
     if (st !== 'closed') throw fail('the sold Vinted listing shows as ' + st + ', not sold - nothing relisted', { final: true });
+    // 0.3.9: another copy of this title already up on Vinted (Doug lists second copies) -> nothing to relist; a title match only ever SKIPS here
+    var base = function (t) { return String(t || '').replace(/ - [A-Z0-9]{2,6}(?: [A-Z0-9]+)?\s*$/, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); };
+    var want = base(job.title), mine = await ownItems(), twin = mine.filter(function (w) { return String(w.id) !== String(job.soldId) && !w.is_closed && !w.is_hidden && base(w.title) === want; })[0];
+    if (twin) throw fail('another copy is already up on Vinted (listing ' + twin.id + ') - nothing relisted, nothing wrong', { final: true });
     var r = await vfetch('/api/v2/item_upload/items/' + job.soldId, { headers: { accept: 'application/json' }, credentials: 'include' });
     if (r.status === 403 || r.status === 429) throw fail('Vinted refused (' + r.status + ') - possible check page', { stop: true });
     if (!r.ok) throw fail('reading the sold listing: HTTP ' + r.status);
