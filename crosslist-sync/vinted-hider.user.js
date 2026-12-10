@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mojo Crosslist - Vinted hider
 // @namespace    https://mojolists.com/
-// @version      0.4.0
+// @version      0.4.1
 // @description  Reads (only reads) the Vinted inbox, purchases, offers and notifications hourly for the Garage HQ dashboard. Hides a Vinted listing when the Crosslist Sync program on this PC says its twin sold on eBay, puts a spare copy back up on Vinted after a Vinted sale, and keeps Mojonator's Vinted links and cross-listed marks up to date.
 // @match        https://www.vinted.com/*
 // @grant        GM_xmlhttpRequest
@@ -185,14 +185,22 @@
      (who, last line, unread), the order details of conversations that changed (Doug's purchases and their shipping status,
      open offers on his listings) and the notification list. A Vinted check page or refusal (403/429) stops it for the day.
      The program turns this into the dashboard; nothing here writes to Vinted. */
-  var HQKEY = '__mojo_hq', HQCONV = '__mojo_hq_conv';
+  var HQKEY = '__mojo_hq', HQCONV = '__mojo_hq_conv2'; // conv2 (0.4.1): re-read once to pick up lost-package dates
   function verAtLeast(v, want) { var a = String(v || '0').split('.').map(Number), b = want.split('.').map(Number); for (var i = 0; i < 3; i++) { if ((a[i] || 0) !== b[i]) return (a[i] || 0) > b[i]; } return true; }
+  /* 0.4.1 (Doug 2026-12-10): Vinted's lost-package window. In a late order's conversation Vinted writes e.g.
+     "No problem, your order should arrive soon. In case it doesn't, after Jan 01 you'll have 2 days to report a lost
+     package and receive a full refund." - the date is what Doug must not miss. Returned as written ("Jan 01"). */
+  function lostDate(cv) {
+    var s = JSON.stringify(cv || {}).replace(/\\u2019/g, "'");
+    var m = s.match(/after ([A-Z][a-z]{2,8}\.? \d{1,2})(?:,? (\d{4}))?[^"]{0,120}?2 days to report a lost (?:package|parcel|order)/i);
+    return m ? m[1].replace('.', '') + (m[2] ? ' ' + m[2] : '') : null;
+  }
   function txInfo(cv) {
     var t = cv && cv.transaction; if (!t) return null;
     var code = Number(t.status) || 0, ship = Number(t.shipment_status) || 0;
     return { side: t.current_user_side || '', txId: String(t.id || ''), title: String(t.item_title || '').slice(0, 120), offer: t.offer_price && t.offer_price.amount,
       statusCode: code, ship: ship, status: code >= 500 ? 'canceled' : (code >= 450 ? 'completed' : (ship >= 300 ? 'shipped' : (code >= 200 ? 'paid' : 'offer'))),
-      at: cv.updated_at || '' };
+      at: cv.updated_at || '', lost: lostDate(cv) };
   }
   function refused(e) { return /\b(403|429)\b/.test(String(e && e.message || e)); }
   async function hqRead() {

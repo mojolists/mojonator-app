@@ -522,6 +522,16 @@ class HQ:
             for w in wins.values():
                 if norm(w['title']) and (norm(w['title']) in norm(m['titles'][0]) or norm(m['titles'][0]) in norm(w['title'])) and (m.get('at') or 0) >= w['start'] - 3 * 86400:
                     w['done'] = 'Refund / return'; w['gotit'] = True
+        # 0.4.4: the lost-package window on a late Vinted purchase (the date Vinted gives in the order conversation)
+        lost_by_conv = {}
+        for b in vin.get('buys') or []:
+            if not b.get('lost') or b.get('status') in ('completed', 'canceled'): continue
+            lw = lost_window(b['lost'], now)
+            if not lw: continue
+            wid = hashlib.sha1(('lost:%s' % b.get('conv')).encode()).hexdigest()[:12]
+            wins['lost:%s' % b.get('conv')] = {'id': wid, 'title': b.get('title') or 'Vinted order', 'kind': 'lost', 'shop': '', 'start': lw[0], 'deadline': lw[1],
+                                               'gotit': wid in got, 'said': 'after %s' % b['lost']}
+            lost_by_conv[str(b.get('conv'))] = wid
         windows = [w for w in wins.values() if now - w['deadline'] < 86400]
         windows.sort(key=lambda w: w['deadline'])
 
@@ -534,7 +544,8 @@ class HQ:
                         'url': track_url(o['carrier'], o['tracking']) or 'https://www.ebay.com/mye/myebay/purchase', 'at': o['created']})
         for b in vin.get('buys') or []:
             if b.get('status') in ('completed', 'canceled'): continue
-            w = next((x for x in windows if b.get('title') and norm(b['title']) == norm(x['title'])), None)
+            w = next((x for x in windows if x['id'] == lost_by_conv.get(str(b.get('conv')))), None) or \
+                next((x for x in windows if b.get('title') and norm(b['title']) == norm(x['title'])), None)
             inc.append({'site': 'vinted', 'title': b.get('title') or '', 'who': b.get('who') or '', 'status': {'paid': 'Paid, not shipped yet', 'shipped': 'Shipped', 'offer': 'Offer'}.get(b.get('status'), b.get('status') or ''),
                         'url': 'https://www.vinted.com/inbox/' + str(b.get('conv') or ''), 'at': _iso_ts(b.get('at')), 'window': w['id'] if w else '',
                         'stale': b.get('status') == 'shipped' and now - _iso_ts(b.get('at')) > 6 * 86400})
@@ -624,6 +635,13 @@ class HQ:
         now = self.c.now()
         for w in windows:
             if w['gotit'] or w['deadline'] <= now: continue
+            if w['start'] > now:   # lost-package window not open yet: one heads-up with the dates, then the normal alerts once it opens
+                o = time.strftime('%a %b %d', time.localtime(w['start'])).replace(' 0', ' ')
+                cl = time.strftime('%a %b %d %I:%M %p', time.localtime(w['deadline'] - 60)).replace(' 0', ' ')
+                self.svc.alerts.send('Vinted lost-package window: %s - %s' % (o, w['title'][:45]),
+                                     'If it has not arrived, report it as lost from %s until %s for a full refund. The dashboard reminds you when it opens.' % (o, cl),
+                                     click=PAGE_URL, key='hqwin:%s:noted' % w['id'], repeat_hours=24 * 60)
+                continue
             left = (w['deadline'] - now) / 3600.0
             when = time.strftime('%a %I:%M %p', time.localtime(w['deadline'])).replace(' 0', ' ')
             where = (' at ' + w['shop']) if w['shop'] else ''
@@ -633,7 +651,9 @@ class HQ:
             for s in ('open', '24h', '6h'):  # one alert per stage; a later stage marks the earlier ones as sent
                 if s == stage: break
                 self.svc.state.setdefault('alerts', {}).setdefault('hqwin:%s:%s' % (w['id'], s), now)
-            self.svc.alerts.send('Vinted: %d h left to report - %s' % (int(left), w['title'][:45]),
+            lost = w.get('kind') == 'lost'
+            self.svc.alerts.send(('Vinted: report lost package now, %d h left - %s' if lost else 'Vinted: %d h left to report - %s') % (int(left), w['title'][:45]),
+                                 ('Still not here? Report it as lost in the Vinted order by %s for a full refund. Tap "Got it" on the dashboard if it arrived.' % when) if lost else
                                  'Vinted order%s. Report any problem by %s or the seller gets paid. Tap "Got it" on the dashboard once you have it.' % (where, when),
                                  click=PAGE_URL, key='hqwin:%s:%s' % (w['id'], stage), repeat_hours=24 * 30, high=hi)
 
@@ -662,6 +682,22 @@ class HQ:
         except urllib.error.HTTPError as e:
             if e.code not in (404, 422): raise
             gh('POST', 'git/refs', {'ref': 'refs/heads/' + br, 'sha': commit['sha']})
+
+
+def lost_window(text, now):
+    """'Jan 01' (Vinted: "after Jan 01 you'll have 2 days to report a lost package") -> (opens, closes) epoch seconds.
+    Opens at the start of the day after that date; closes 48 h later.  Year: the nearest such date to now."""
+    import datetime
+    t = str(text or '').strip().replace('.', '')
+    for fmt in ('%b %d %Y', '%B %d %Y'):
+        for y in ((None,) if re.search(r'\d{4}$', t) else (0, 1, -1)):
+            try:
+                if y is None: d = datetime.datetime.strptime(t, fmt)
+                else: d = datetime.datetime.strptime('%s %d' % (t, datetime.date.fromtimestamp(now).year + y), fmt)
+            except ValueError: continue
+            opens = int(time.mktime((d + datetime.timedelta(days=1)).timetuple()))
+            if y is None or -60 * 86400 < opens - now < 300 * 86400: return opens, opens + WINDOW_HOURS * 3600
+    return None
 
 
 def _iso_ts(s):

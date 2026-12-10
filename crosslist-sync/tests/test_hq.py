@@ -171,6 +171,19 @@ print('offers + refund ok')
 cfg2 = dict(cfg, role='backup'); svc2 = X.Service(cfg2); svc2.ebay = FakeEbay(); m = len(published); svc2.hq.tick(); assert len(published) == m
 print('backup skip ok')
 
+# lost-package window: "after Jan 01 you'll have 2 days to report a lost package"
+import datetime
+lw = H.lost_window('Jan 01', int(time.mktime(datetime.datetime(2026, 12, 10, 17, 0).timetuple())))
+assert time.localtime(lw[0])[:4] == (2027, 1, 2, 0) and lw[1] - lw[0] == 48 * 3600, lw
+v = X.load_json(svc.hq.vfile, {}); fut = time.strftime('%b %d', time.localtime(now + 10 * 86400))
+v['buys'].append({'conv': 501, 'who': 'dalekseller', 'title': 'Doctor Who Eve of the Daleks Blu-ray', 'status': 'shipped', 'at': X.iso(now - 9 * 86400), 'lost': fut})
+X.save_json(svc.hq.vfile, v); n = len(sent); svc.hq.st['tick_at'] = 0; svc.hq.tick()
+d4 = json.loads(H.unseal(key, json.loads(__import__('base64').b64decode(published[-1]))))
+lw4 = [x for x in d4['windows'] if x['kind'] == 'lost'][0]
+assert lw4['start'] > now and [i for i in d4['incoming'] if i['title'].startswith('Doctor Who')][0]['window'] == lw4['id'], d4['incoming']
+new = sent[n:]; assert len(new) == 1 and new[0][0].startswith('Vinted lost-package window'), new
+print('lost-package window ok:', new[0][0])
+
 os.makedirs(out_dir, exist_ok=True)
 open(os.path.join(out_dir, 'hq.enc'), 'w').write(__import__('base64').b64decode(published[0]).decode())
 open(os.path.join(out_dir, 'key.txt'), 'w').write(svc.hq.st['key'])

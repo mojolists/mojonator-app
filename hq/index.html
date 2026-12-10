@@ -126,6 +126,7 @@ body.wall{font-size:16px}body.wall .wrap{max-width:none}
     var y = new Date(now); y.setDate(now.getDate() - 1); if (d.toDateString() === y.toDateString()) return 'Yesterday ' + time;
     return d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
   }
+  function day(t) { return new Date(t * 1000).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }); }
   function left(deadline) { var s = deadline - Date.now() / 1000; if (s <= 0) return 'closed'; var hh = Math.floor(s / 3600), mm = Math.floor(s % 3600 / 60); return hh >= 24 ? Math.floor(hh / 24) + 'd ' + (hh % 24) + 'h left' : hh + 'h ' + mm + 'm left'; }
   function gotSet() { try { return JSON.parse(localStorage.getItem(GOT) || '{}'); } catch (e) { return {}; } }
   function toast(msg) { var t = document.getElementById('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(function () { t.style.display = 'none'; }, 6000); }
@@ -150,7 +151,8 @@ body.wall{font-size:16px}body.wall .wrap{max-width:none}
   function render() {
     var d = data, got = gotSet(), now = Date.now() / 1000;
     var wins = (d.windows || []).map(function (w) { return Object.assign({}, w, { gotit: w.gotit || !!got[w.id] }); });
-    var openWins = wins.filter(function (w) { return !w.gotit && w.deadline > now; });
+    var openWins = wins.filter(function (w) { return !w.gotit && w.deadline > now && (w.start || 0) <= now; });
+    var soonWins = wins.filter(function (w) { return !w.gotit && w.start > now; }).sort(function (a, b) { return a.start - b.start; });
     var unread = (d.ebayUnread || 0) + (d.vintedUnread || 0);
     var stale = now - ts(d.at) > 40 * 60;
 
@@ -169,6 +171,7 @@ body.wall{font-size:16px}body.wall .wrap{max-width:none}
       h('span', { class: 'small muted', style: 'font-weight:600;letter-spacing:.08em;text-transform:uppercase', text: 'Needs you' }),
       h('a', { class: 'chip' + ((d.pack || []).length ? ' warn' : ''), href: '#pack', text: (d.pack || []).length + ' to pack' }),
       next ? h('a', { class: 'chip ' + (next.deadline - now < 24 * 3600 ? 'bad' : 'warn'), href: '#incoming', text: openWins.length + ' Vinted report window' + (openWins.length > 1 ? 's' : '') + ' · next ' + left(next.deadline) }) : h('span', { class: 'chip', text: 'No Vinted windows open' }),
+      soonWins.length ? h('a', { class: 'chip warn', href: '#incoming', text: 'Lost-package window ' + day(soonWins[0].start) + ' – ' + day(soonWins[0].deadline - 60) + ' · ' + soonWins[0].title.slice(0, 30) }) : null,
       h('a', { class: 'chip', href: '#inbox', text: (d.offers || []).length + ' offer' + ((d.offers || []).length === 1 ? '' : 's') }),
       h('a', { class: 'chip', href: '#inbox', text: unread + ' unread' }),
       (function () { var p = wins.filter(function (w) { return w.kind === 'pickup' && !w.gotit && w.deadline > now; }).length; return p ? h('a', { class: 'chip warn', href: '#incoming', text: p + ' pickup' + (p > 1 ? 's' : '') + ' ready' }) : null; })());
@@ -193,17 +196,21 @@ body.wall{font-size:16px}body.wall .wrap{max-width:none}
       if (w.done) return td('green', w.done);
       if (w.gotit) return td('green', 'Got it');
       if (w.deadline <= now) return td('muted', 'Window closed');
+      if (w.start > now) return td('', [h('div', { class: 'amber', text: 'Report lost: ' + day(w.start) + ' – ' + day(w.deadline - 60) }),
+        h('div', { class: 'small muted', text: 'opens in ' + Math.ceil((w.start - now) / 86400) + ' day' + (w.start - now > 86400 ? 's' : '') + (w.said ? ' (Vinted: ' + w.said + ')' : '') }),
+        h('button', { class: 'got', onclick: function () { gotIt(w.id); }, text: 'It arrived' })]);
       var cls = w.deadline - now < 24 * 3600 ? 'red' : 'amber';
       return td('', [h('div', { class: cls, text: left(w.deadline) }), h('div', { class: 'small muted', text: 'by ' + new Date(w.deadline * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }) }),
         h('button', { class: 'got', onclick: function () { gotIt(w.id); }, text: 'Got it' })]);
     }
     var incRows = (d.incoming || []).map(function (i) {
       var w = winById[i.window], st = i.status || '';
-      if (w && w.kind === 'pickup') st = 'Ready for pickup' + (w.shop ? ' · ' + w.shop : '');
+      if (w && w.kind === 'lost') st = w.start > now ? 'Running late' : 'Not here? Report it lost now';
+      else if (w && w.kind === 'pickup') st = 'Ready for pickup' + (w.shop ? ' · ' + w.shop : '');
       else if (w && w.kind === 'notice') st = 'Vinted says it should have arrived';
       else if (w) st = 'Delivered';
       return [td('', h('a', { href: i.url, style: 'color:inherit;text-decoration:none', text: i.title })), td('', site(i.site)),
-        td(w ? (w.kind === 'pickup' ? 'amber' : 'red') : (i.stale ? 'amber' : ''), (i.stale && !w ? 'No update in 6+ days · ' : '') + st + (i.who ? ' · ' + i.who : '')), winCell(w)];
+        td(w ? (w.kind === 'pickup' || (w.kind === 'lost' && w.start > now) ? 'amber' : 'red') : (i.stale ? 'amber' : ''), (i.stale && !w ? 'No update in 6+ days · ' : '') + st + (i.who ? ' · ' + i.who : '')), winCell(w)];
     });
     var used = {}; (d.incoming || []).forEach(function (i) { if (i.window) used[i.window] = 1; });
     wins.filter(function (w) { return !used[w.id]; }).forEach(function (w) {
