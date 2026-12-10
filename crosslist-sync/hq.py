@@ -330,32 +330,40 @@ class HQ:
 
     # ---- Gmail: Vinted purchase notices
     def vinted_mail(self):
+        """Vinted emails from the last 10 days, in All Mail AND Trash (Doug trashes mail as it comes in - 2026-12-10).
+        An email seen once is kept for 10 days even after it moves or is deleted, so a window never disappears."""
         g = self.svc.cfg.get('gmail') or {}
         if not g.get('app_password'): raise RuntimeError('no Gmail app password in config.json')
-        seen = {m['uid']: m for m in self.cache.get('mails', []) if m.get('uid')}
+        cut = self.c.now() - 10 * 86400
+        kept = {m['id']: m for m in self.cache.get('mails', []) if m.get('id') and (m.get('at') or 0) > cut}
         M = imaplib.IMAP4_SSL('imap.gmail.com', 993, ssl_context=ssl.create_default_context(), timeout=60)
         try:
             M.login(g['user'], g['app_password'].replace(' ', ''))
-            box = 'INBOX'
-            typ, boxes = M.list()
-            for b in boxes or []:
+            boxes = {}
+            typ, lst = M.list()
+            for b in lst or []:
                 s = b.decode('utf-8', 'replace')
-                if '\\All' in s:
-                    m = re.search(r'"([^"]+)"\s*$', s) or re.search(r'(\S+)\s*$', s)
-                    if m: box = m.group(1)
-            typ, _ = M.select('"%s"' % box, readonly=True)
-            if typ != 'OK': M.select('INBOX', readonly=True)
+                m = re.search(r'"([^"]+)"\s*$', s) or re.search(r'(\S+)\s*$', s)
+                if not m: continue
+                if '\\All' in s: boxes['all'] = m.group(1)
+                if '\\Trash' in s: boxes['trash'] = m.group(1)
             q = '(from:vinted.com OR "Vinted Go") newer_than:10d -subject:sold'
-            typ, d = M.uid('SEARCH', None, 'X-GM-RAW', '"%s"' % q.replace('"', '\\"'))
-            if typ != 'OK': raise RuntimeError('mail search failed')
-            uids = [u.decode() for u in (d[0] or b'').split()][-120:]
-            out = []
-            for uid in uids:
-                if uid in seen: out.append(seen[uid]); continue
-                typ, dd = M.uid('FETCH', uid, '(BODY.PEEK[])')
-                if typ == 'OK' and dd and isinstance(dd[0], tuple):
-                    m = classify_mail(dd[0][1]); m['uid'] = uid; out.append(m)
-            return out
+            for which in ('all', 'trash'):
+                box = boxes.get(which) or ('INBOX' if which == 'all' else None)
+                if not box: continue
+                typ, _ = M.select('"%s"' % box, readonly=True)
+                if typ != 'OK': continue
+                typ, d = M.uid('SEARCH', None, 'X-GM-RAW', '"%s"' % q.replace('"', '\\"'))
+                if typ != 'OK': continue
+                seen_uids = self.cache.setdefault('mail_uids', {}).setdefault(which, {})
+                for uid in [u.decode() for u in (d[0] or b'').split()][-120:]:
+                    if uid in seen_uids and seen_uids[uid] in kept: continue
+                    typ, dd = M.uid('FETCH', uid, '(BODY.PEEK[])')
+                    if typ == 'OK' and dd and isinstance(dd[0], tuple):
+                        m = classify_mail(dd[0][1]); seen_uids[uid] = m['id']
+                        if m['id'] not in kept: kept[m['id']] = m
+                for u in [u for u, i in seen_uids.items() if i not in kept]: seen_uids.pop(u, None)
+            return sorted(kept.values(), key=lambda m: m.get('at') or 0)
         finally:
             try: M.logout()
             except Exception: pass
