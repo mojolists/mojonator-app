@@ -150,8 +150,10 @@ def parse_active(x, c):
 # ---------------------------------------------------------------- Vinted emails
 NOTICE_RE = re.compile(r"should have (?:been )?(?:arrived|delivered)|seems? (?:to be )?lost|(?:has|did) your (?:order|parcel|package|item)s? arrived?"
                        r"|is everything ok|everything ok with your order|confirm (?:that )?everything|2 days to (?:report|let us know)", re.I)
-PICKUP_RE = re.compile(r"vinted go|ready (?:for|to be) (?:pick ?up|collect)|pick ?up point|delivered your (?:package|parcel) to", re.I)
-SELLER_SIDE_RE = re.compile(r"you sold|the buyer|your balance|payment (?:has been )?(?:released|transferred)|money (?:has been )?(?:added|transferred)|ship (?:it|your item)|shipping label", re.I)
+PICKUP_RE = re.compile(r"delivered your (?:package|parcel)|(?:is|are) (?:now )?ready (?:for|to be|to) (?:pick ?up|collect)|ready for (?:pick ?up|collection)|waiting for you at", re.I)
+# Seller side, and SpeedX drop-off notices ("We'll take it from here!", "We're all set for SpeedX to take over") are NOT purchase windows (2026-12-10)
+SELLER_SIDE_RE = re.compile(r"you sold|the buyer|your balance|payment (?:has been )?(?:released|transferred)|money (?:has been )?(?:added|transferred)|ship (?:it|your item)|shipping label"
+                            r"|take it from here|to take over|dropped off|drop[- ]off|on (?:its|the) way to the buyer", re.I)
 
 
 def classify_mail(raw):
@@ -182,7 +184,7 @@ def classify_mail(raw):
         if m: shop = m.group(1).strip()
     if re.search(r'sold an item', subject, re.I): kind = 'sale'
     elif SELLER_SIDE_RE.search(s): kind = 'seller'
-    elif PICKUP_RE.search(s) and re.search(r'deliver|ready|pick ?up|collect', s, re.I): kind = 'pickup'
+    elif PICKUP_RE.search(s): kind = 'pickup'
     elif NOTICE_RE.search(s): kind = 'notice'
     elif re.search(r'\bdelivered\b', s, re.I): kind = 'delivered'
     else: kind = 'other'
@@ -211,6 +213,10 @@ class HQ:
         return key_bytes(self.st['key'])
 
     def link(self): return PAGE_URL + '#k=' + self.st.get('key', '')
+
+    def data_topic(self):
+        """Private ntfy topic the encrypted data goes to; the page works it out from the same key."""
+        return 'mojo-hqd-' + hmac.new(key_bytes(self.st['key']), b'mojo-hq data topic', hashlib.sha256).hexdigest()[:24]
 
     # ---- one pass
     def tick(self):
@@ -256,7 +262,8 @@ class HQ:
         data['sources'] = src; data['issues'] = issues
         self.c.save_json(self.file, self.cache)
         self.alert_windows(data['windows'])
-        part('publish', lambda: self.publish(json.dumps(seal(key, json.dumps(data, separators=(',', ':')).encode())).encode()))
+        if part('publish', lambda: self.publish(json.dumps(seal(key, json.dumps(data, separators=(',', ':')).encode())).encode()) or True) is None:
+            self.svc.alerts.send('Garage HQ: dashboard could not update', issues[-1][:200] if issues else 'publish failed', key='hq:publish', repeat_hours=24)
         self.svc.save()
 
     # ---- eBay
@@ -335,6 +342,8 @@ class HQ:
         g = self.svc.cfg.get('gmail') or {}
         if not g.get('app_password'): raise RuntimeError('no Gmail app password in config.json')
         cut = self.c.now() - 10 * 86400
+        if self.cache.get('mail_cv') != 2:  # classifier changed: read every email again
+            self.cache['mails'] = []; self.cache['mail_uids'] = {}; self.cache['mail_cv'] = 2
         kept = {m['id']: m for m in self.cache.get('mails', []) if m.get('id') and (m.get('at') or 0) > cut}
         M = imaplib.IMAP4_SSL('imap.gmail.com', 993, ssl_context=ssl.create_default_context(), timeout=60)
         try:
@@ -440,7 +449,8 @@ class HQ:
         events = [m for m in mails if m.get('kind') in ('pickup', 'notice', 'delivered')]
         for n in vin.get('notes') or []:
             t = str(n.get('text') or '')
-            if NOTICE_RE.search(t) or (PICKUP_RE.search(t) and re.search(r'deliver|ready|pick ?up', t, re.I)):
+            if SELLER_SIDE_RE.search(t): continue
+            if NOTICE_RE.search(t) or PICKUP_RE.search(t):
                 events.append({'id': 'vn:' + str(n.get('id')), 'at': _iso_ts(n.get('at')), 'kind': 'pickup' if PICKUP_RE.search(t) else 'notice',
                                'titles': [n.get('title')] if n.get('title') else [], 'shop': '', 'subject': t[:140]})
         for ev in sorted(events, key=lambda e: e.get('at') or 0):
@@ -561,22 +571,24 @@ class HQ:
                                  'Vinted order%s. Report any problem by %s or the seller gets paid. Tap "Got it" on the dashboard once you have it.' % (where, when),
                                  click=PAGE_URL, key='hqwin:%s:%s' % (w['id'], stage), repeat_hours=24 * 30, high=hi)
 
-    # ---- write hq.enc to the hq-data branch (one commit, replaced each time)
+    # ---- publish: hq.enc as a file on the private ntfy data topic (no token needed; ntfy keeps files ~3 h and it is
+    #      replaced every 10 min).  If "hq": {"token": ...} is set, also to the hq-data branch of mojonator-app.
     def publish(self, body):
         c = self.c
-        tok = self.cfg.get('token') or (self.svc.cfg.get('github') or {}).get('token')
-        if not tok: raise RuntimeError('no GitHub token in config.json')
-        repo, br = self.cfg['repo'], self.cfg['branch']
+        st, hd, raw = c.http('https://ntfy.sh/' + self.data_topic(), data=body, headers={'Filename': 'hq.enc', 'Cache': 'yes'}, method='PUT', timeout=60)
+        j = json.loads(raw or b'{}')
+        if not (j.get('attachment') or {}).get('url'): raise RuntimeError('ntfy did not keep the data file: %s' % str(raw)[:160])
+        self.st['published'] = c.now()
+        if self.cfg.get('token'): self.publish_github(body)
+
+    def publish_github(self, body):
+        c = self.c
+        tok, repo, br = self.cfg['token'], self.cfg['repo'], self.cfg['branch']
         h = {'Authorization': 'Bearer ' + tok, 'Accept': 'application/vnd.github+json', 'User-Agent': 'mojo-hq', 'Content-Type': 'application/json'}
 
         def gh(method, path, obj=None):
-            try:
-                st, hd, raw = c.http('https://api.github.com/repos/%s/%s' % (repo, path), data=json.dumps(obj).encode() if obj is not None else None, headers=h, method=method, timeout=60)
-                return json.loads(raw or b'{}')
-            except urllib.error.HTTPError as e:
-                if e.code in (401, 403, 404) and path == 'git/blobs':
-                    raise RuntimeError('the GitHub token cannot write %s (HTTP %d) - add a token for it as "hq": {"token": "..."} in config.json' % (repo, e.code))
-                raise
+            st, hd, raw = c.http('https://api.github.com/repos/%s/%s' % (repo, path), data=json.dumps(obj).encode() if obj is not None else None, headers=h, method=method, timeout=60)
+            return json.loads(raw or b'{}')
         blob = gh('POST', 'git/blobs', {'content': base64.b64encode(body).decode(), 'encoding': 'base64'})
         tree = gh('POST', 'git/trees', {'tree': [{'path': 'hq.enc', 'mode': '100644', 'type': 'blob', 'sha': blob['sha']}]})
         commit = gh('POST', 'git/commits', {'message': 'Garage HQ data', 'tree': tree['sha'], 'parents': []})
@@ -584,7 +596,6 @@ class HQ:
         except urllib.error.HTTPError as e:
             if e.code not in (404, 422): raise
             gh('POST', 'git/refs', {'ref': 'refs/heads/' + br, 'sha': commit['sha']})
-        self.st['published'] = c.now()
 
 
 def _iso_ts(s):

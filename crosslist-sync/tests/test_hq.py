@@ -31,6 +31,10 @@ c1 = H.classify_mail(mail('SpeedX has delivered your package to your Vinted Go S
 assert c1['kind'] == 'pickup' and c1['shop'] == 'Pronto Media' and c1['titles'] == ['11 cassette lot'], c1
 c2 = H.classify_mail(mail('Has your order arrived?', '<p>Your order should have been delivered. You have 2 days to report an issue.</p>' + img('Horror DVD bundle')))
 assert c2['kind'] == 'notice', c2
+c5 = H.classify_mail(mail("We'll take it from here! #SPXSAT126916019537", '<p>Thanks for dropping off your package at Pronto Media. SpeedX will take it from here.</p>'))
+assert c5['kind'] == 'seller', c5
+c6 = H.classify_mail(mail("We're all set for SpeedX to take over #SPXSAT1", '<p>Your Vinted Go drop-off at Pronto Media is complete.</p>'))
+assert c6['kind'] == 'seller', c6
 c3 = H.classify_mail(mail('Your item was delivered', '<p>The buyer has received the item. Payment released to your balance.</p>'))
 assert c3['kind'] == 'seller', c3
 c4 = H.classify_mail(mail('You sold an item on Vinted', '<p>x</p>'))
@@ -74,6 +78,9 @@ def fake_http(url, data=None, headers=None, method=None, timeout=30):
     if url.startswith('https://ntfy.sh/') and '/json' in url:
         if 'mojo-hq-' in url: return 200, {}, b''
         return 200, {}, json.dumps({'event': 'message', 'time': int(now - 500), 'title': 'Sold on eBay, not cross-listed: Rod Stewart'}).encode() + b'\n'
+    if url.startswith('https://ntfy.sh/mojo-hqd-') and method == 'PUT':
+        published.append(__import__('base64').b64encode(data).decode())
+        return 200, {}, json.dumps({'attachment': {'url': 'https://ntfy.sh/file/x.txt'}}).encode()
     if 'api.github.com' in url:
         body = json.loads(data) if data else {}
         if url.endswith('git/blobs'): published.append(body['content']); return 201, {}, b'{"sha":"b1"}'

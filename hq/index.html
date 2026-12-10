@@ -254,13 +254,31 @@ body.wall{font-size:16px}body.wall .wrap{max-width:none}
     };
   }
 
+  // The data file is posted every ~10 min to a private ntfy topic worked out from the key (no token anywhere);
+  // the hq-data branch on GitHub is only a fallback.
+  async function dataTopic(keyStr) {
+    var mac = await prf(await hk(b64url(keyStr)), new TextEncoder().encode('mojo-hq data topic'));
+    return 'mojo-hqd-' + Array.prototype.map.call(mac, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('').slice(0, 24);
+  }
+  async function fetchBox(keyStr) {
+    try {
+      var r = await fetch('https://ntfy.sh/' + (await dataTopic(keyStr)) + '/json?poll=1&since=4h', { cache: 'no-store' });
+      if (r.ok) {
+        var url = '';
+        (await r.text()).split('\n').forEach(function (l) { try { var j = JSON.parse(l); if (j.attachment && /^https:\/\/ntfy\.sh\//.test(j.attachment.url)) url = j.attachment.url; } catch (e) {} });
+        if (url) { var f = await fetch(url, { cache: 'no-store' }); if (f.ok) return await f.json(); }
+      }
+    } catch (e) {}
+    var g = await fetch(DATA_URL + '?t=' + Date.now(), { cache: 'no-store' });
+    if (!g.ok) throw new Error('No dashboard data from X512 in the last few hours. Is X512 on and Crosslist Sync 0.4.0 running?');
+    return await g.json();
+  }
+
   async function load() {
     var key = getKey();
     if (!key) { lockScreen(); return; }
     try {
-      var r = await fetch(DATA_URL + '?t=' + Date.now(), { cache: 'no-store' });
-      if (!r.ok) throw new Error(r.status === 404 ? 'X512 has not published any dashboard data yet.' : 'Could not download the data (HTTP ' + r.status + ').');
-      data = await open(await r.json(), key);
+      data = await open(await fetchBox(key), key);
       lastErr = ''; render(); listen();
     } catch (e) {
       lastErr = String(e.message || e);
