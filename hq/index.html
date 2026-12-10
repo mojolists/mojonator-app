@@ -7,7 +7,9 @@
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#0F1216">
 <link rel="manifest" href="manifest.json">
-<title>Garage HQ</title>
+<title>Mojo Dashboard</title>
+<link rel="icon" type="image/png" href="favicon.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <!-- MOJO_HQ_V1 (2026-12-10). Garage HQ: Doug's eBay + Vinted dashboard. Static page; the data is built by Crosslist Sync on
      X512, encrypted there, and published as hq.enc on this repo's hq-data branch. This page decrypts it in the browser with
      the key from the unlock link (#k=...), kept in this browser only. No eBay or GitHub token on any device. -->
@@ -62,7 +64,7 @@ body.wall{font-size:16px}body.wall .wrap{max-width:none}
 </style>
 </head>
 <body>
-<div id="app"><div class="lock"><h1>Garage HQ</h1><p class="muted">Loading…</p></div></div>
+<div id="app"><div class="lock"><img src="logo.png" alt="Mojo Dashboard" width="96" height="96"><p class="muted">Loading…</p></div></div>
 <div class="toast" id="toast"></div>
 <script>
 (function () {
@@ -133,9 +135,9 @@ body.wall{font-size:16px}body.wall .wrap{max-width:none}
 
   // ---- screens
   function lockScreen(msg, noPaste) {
-    if (noPaste) { app.replaceChildren(h('div', { class: 'lock' }, h('h1', { text: 'Garage HQ' }), h('p', { class: 'muted', text: msg }), h('p', { class: 'small muted', text: 'This page tries again every 2 minutes.' }))); return; }
+    if (noPaste) { app.replaceChildren(h('div', { class: 'lock' }, h('img', { src: 'logo.png', alt: 'Mojo Dashboard', width: '96', height: '96' }), h('p', { class: 'muted', text: msg }), h('p', { class: 'small muted', text: 'This page tries again every 2 minutes.' }))); return; }
     var inp = h('input', { placeholder: 'Paste your dashboard link here', 'aria-label': 'Dashboard link' });
-    app.replaceChildren(h('div', { class: 'lock' }, h('h1', { text: 'Garage HQ' }),
+    app.replaceChildren(h('div', { class: 'lock' }, h('img', { src: 'logo.png', alt: 'Mojo Dashboard', width: '96', height: '96' }),
       h('p', { class: 'muted', text: msg || 'This device is not unlocked yet. Open the "Your Garage HQ dashboard link" alert on your phone, or paste that link here. You only do this once per device.' }),
       inp, h('button', { onclick: function () { var k = takeKeyFrom(inp.value); if (!k) { inp.value = ''; inp.placeholder = 'That is not the dashboard link'; return; } localStorage.setItem(KEY, k); load(); }, text: 'Unlock this device' })));
   }
@@ -157,7 +159,7 @@ body.wall{font-size:16px}body.wall .wrap{max-width:none}
     var stale = now - ts(d.at) > 40 * 60;
 
     var head = h('header', null,
-      h('div', null, h('h1', { text: 'Garage HQ' }), h('div', { class: 'small muted', text: 'Updated ' + when(d.at) + ' by ' + (d.pc || 'X512') + ' · Crosslist Sync ' + (d.version || '') })),
+      h('div', { style: 'display:flex;align-items:center;gap:14px' }, h('img', { src: 'logo.png', alt: 'Mojo Dashboard', width: '120', height: '120', style: 'display:block;border-radius:24px;box-shadow:0 0 0 1px #2A313B' }), h('div', { class: 'small muted', text: 'Updated ' + when(d.at) + ' by ' + (d.pc || 'X512') + ' · Crosslist Sync ' + (d.version || '') })),
       h('div', { class: 'pills' },
         stale ? h('span', { class: 'pill bad', text: 'No update for ' + Math.round((now - ts(d.at)) / 60) + ' min - is X512 on?' }) : null,
         (function () { // one pill when every source is fresh; otherwise name the stale ones
