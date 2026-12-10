@@ -42,20 +42,30 @@ class VintedClient {
   static List<int> statusIds({required bool includeVeryGood}) =>
       includeVeryGood ? const [6, 1, 2] : const [6, 1];
 
+  /// The $1 scan also takes "Good" (3): most $1 discs are used.
+  static const dollarStatusIds = [6, 1, 2, 3];
+
   static Uri catalogUri({
     required String term,
     required int page,
     required bool includeVeryGood,
+    List<int>? statuses,
+    double? priceTo,
   }) {
     final qp = <String, List<String>>{
       'search_text': [term],
       'order': ['newest_first'],
-      'status_ids[]':
-          statusIds(includeVeryGood: includeVeryGood).map((e) => '$e').toList(),
+      'status_ids[]': (statuses ?? statusIds(includeVeryGood: includeVeryGood))
+          .map((e) => '$e')
+          .toList(),
+      if (priceTo != null) 'price_to': [_priceParam(priceTo)],
       if (page > 1) 'page': ['$page'],
     };
     return Uri.parse('$host/catalog').replace(queryParameters: qp);
   }
+
+  static String _priceParam(double v) =>
+      v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
 
   static final _overlay = RegExp(
       r'<a href="(/items/(\d+)[^"]*?)\?referrer=catalog"[^>]*?title="([^"]*)"');
@@ -72,9 +82,15 @@ class VintedClient {
     required String formatLabel,
     required int page,
     required bool includeVeryGood,
+    List<int>? statuses,
+    double? priceTo,
   }) async {
-    final uri =
-        catalogUri(term: term, page: page, includeVeryGood: includeVeryGood);
+    final uri = catalogUri(
+        term: term,
+        page: page,
+        includeVeryGood: includeVeryGood,
+        statuses: statuses,
+        priceTo: priceTo);
     if (!_useBrowser) {
       try {
         final r = await session.get(uri);
@@ -225,16 +241,18 @@ document.querySelector('a[href*="/items/"][href*="referrer=catalog"]') ||
       price = _money(p.group(3)!);
       incl = _money(p.group(4)!);
     } else {
-      // Fallback: take the last two "$" amounts and the condition word.
-      final amounts = RegExp(r'([\d.,]+)\s*\$').allMatches(raw).toList();
+      // Fallback (member pages and newer cards): "Title, brand: X,
+      // condition: Very good, $1.00, $1.75 includes Vinted fee". Take the
+      // last two dollar amounts, written "$1.00" or "1.00 $".
+      final amounts = _amount.allMatches(raw).toList();
       if (amounts.length < 2) return null;
-      price = _money(amounts[amounts.length - 2].group(1)!);
-      incl = _money(amounts.last.group(1)!);
+      String amt(RegExpMatch m) => m.group(1) ?? m.group(2)!;
+      price = _money(amt(amounts[amounts.length - 2]));
+      incl = _money(amt(amounts.last));
       final c = RegExp(r'condition:\s*([^,]+)', caseSensitive: false)
           .firstMatch(raw);
       condition = c?.group(1)?.trim() ?? '';
-      final cut = raw.toLowerCase().indexOf(', condition:');
-      title = (cut > 0 ? raw.substring(0, cut) : raw).trim();
+      title = titleFromLabel(raw);
     }
     if (price == null || incl == null) return null;
     return VintedListing(
@@ -248,6 +266,76 @@ document.querySelector('a[href*="/items/"][href*="referrer=catalog"]') ||
       format: formatLabel,
       searchTerm: term,
     );
+  }
+
+  static final _amount =
+      RegExp(r'\$\s*(\d[\d.,]*)|(\d[\d.,]*)\s*\$');
+
+  /// The title part of a card label: everything before the first
+  /// ", brand:", ", size:" or ", condition:" segment.
+  static String titleFromLabel(String raw) {
+    final m = RegExp(r',\s*(brand|size|condition):', caseSensitive: false)
+        .firstMatch(raw);
+    return (m != null && m.start > 0 ? raw.substring(0, m.start) : raw).trim();
+  }
+
+  // ------------------------------------------------------- member pages
+
+  static Uri memberUri(int sellerId) => Uri.parse('$host/member/$sellerId');
+
+  /// Scrolls the member page until the item count stops growing (or hits
+  /// [cap]), then reports ready. State lives in window.__vsScroll.
+  static String memberReadyJs(int cap) => '''
+(function () {
+  var n = document.querySelectorAll('a[href*="/items/"]').length;
+  window.scrollTo(0, document.body ? document.body.scrollHeight : 0);
+  var w = window.__vsScroll || (window.__vsScroll = {last: -1, same: 0, polls: 0});
+  w.polls++;
+  if (n === w.last) { w.same++; } else { w.same = 0; w.last = n; }
+  if (n >= $cap) return true;
+  if (n > 0 && w.same >= 3) return true;
+  return w.polls >= 6 && !!document.body && /no items|hasn.t listed/i.test(document.body.innerText || '');
+})()''';
+
+  static const _memberCardsJs = '''
+JSON.stringify(Array.from(document.querySelectorAll('a[href*="/items/"]')).map(function (a) {
+  var box = a.parentElement;
+  var img = box ? box.querySelector('img') : null;
+  return {
+    href: a.getAttribute('href') || '',
+    label: a.getAttribute('title') || a.getAttribute('aria-label') || (img ? (img.getAttribute('alt') || '') : ''),
+    img: img ? (img.currentSrc || img.getAttribute('src') || '') : ''
+  };
+}))''';
+
+  /// The seller's other listings, read from their public member page in the
+  /// hidden browser. Up to [cap] cards.
+  Future<List<VintedListing>> memberItems(int sellerId, {int cap = 240}) async {
+    String? json;
+    try {
+      json = await web.evalWhenReady(memberUri(sellerId).toString(),
+          readyJs: memberReadyJs(cap), resultJs: _memberCardsJs, polls: 30);
+    } on WebFetchException catch (e) {
+      throw VintedException('Seller page failed: $e');
+    }
+    if (json == null) return const [];
+    final cards = <Map<String, String>>[];
+    try {
+      for (final c in (jsonDecode(json) as List)) {
+        if (c is Map) {
+          cards.add({
+            'href': '${c['href'] ?? ''}',
+            'label': '${c['label'] ?? ''}',
+            'img': '${c['img'] ?? ''}',
+          });
+        }
+      }
+    } catch (_) {
+      throw VintedException('Could not read the seller page.');
+    }
+    return parseCards(cards, term: 'seller', formatLabel: 'Other')
+        .take(cap)
+        .toList();
   }
 
   static final _metaDesc =
@@ -295,6 +383,10 @@ document.querySelector('[data-testid="item-shipping-banner"]') ||
     final n = _sellerName.firstMatch(slice);
     if (n != null) login = n.group(1)!;
 
+    // Seller id: the profile link next to the seller name ("/member/123").
+    final sid = RegExp(r'href="/member/(\d+)"').firstMatch(html);
+    final sellerId = sid == null ? null : int.tryParse(sid.group(1)!);
+
     // Shipping banner: "Free shipping" or "Shipping from $X.XX".
     bool? free;
     String? note;
@@ -312,9 +404,22 @@ document.querySelector('[data-testid="item-shipping-banner"]') ||
         }
       }
     }
+    if (free == null) {
+      // Layout without the banner test id: a plain "Free shipping" heading.
+      if (RegExp(r'>\s*Free shipping\s*<').hasMatch(html)) {
+        free = true;
+      } else {
+        final m = RegExp(r'>\s*Shipping from\s*\$([\d.]+)').firstMatch(html);
+        if (m != null && m.group(1) != '0.00') {
+          free = false;
+          note ??= 'Shipping from \$${m.group(1)}';
+        }
+      }
+    }
     return VintedItemDetail(
       description: desc,
       sellerLogin: login,
+      sellerId: sellerId,
       sellerFeedbackCount: fb,
       freeShipping: free,
       shippingNote: note,

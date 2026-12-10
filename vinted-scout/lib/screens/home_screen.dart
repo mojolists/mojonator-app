@@ -29,6 +29,7 @@ class _HomeScreenState extends State<HomeScreen> {
   List<SeenItem> _seen = [];
   Scanner? _running;
   ScanResult? _result;
+  bool _dollarMode = false;
   final List<String> _log = [];
   final _logCtl = ScrollController();
   bool _showLog = true;
@@ -109,7 +110,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (mounted) setState(() => _seen = seen);
   }
 
-  Future<void> _scan() async {
+  Future<void> _scan({bool dollar = false}) async {
     final s = _settings;
     if (s == null || _running != null) return;
     if (!s.hasKey) {
@@ -120,6 +121,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _log.clear();
       _result = null;
       _showLog = true;
+      _dollarMode = dollar;
     });
     final scanner = Scanner(
       settings: s,
@@ -135,7 +137,7 @@ class _HomeScreenState extends State<HomeScreen> {
       },
     );
     setState(() => _running = scanner);
-    final result = await scanner.run();
+    final result = dollar ? await scanner.runDollar() : await scanner.run();
     // Record deals and borderline items so the next scan can skip them.
     final now = DateTime.now();
     final additions = result.results
@@ -208,14 +210,14 @@ class _HomeScreenState extends State<HomeScreen> {
                     children: [
                       Expanded(
                         child: FilledButton.icon(
-                          onPressed: running ? null : _scan,
-                          icon: running
+                          onPressed: running ? null : () => _scan(),
+                          icon: running && !_dollarMode
                               ? const SizedBox(
                                   width: 18,
                                   height: 18,
                                   child: CircularProgressIndicator(strokeWidth: 2))
                               : const Icon(Icons.search),
-                          label: Text(running ? 'Scanning…' : 'Scan Vinted now'),
+                          label: Text(running && !_dollarMode ? 'Scanning…' : 'Scan Vinted now'),
                           style: FilledButton.styleFrom(
                               padding: const EdgeInsets.symmetric(vertical: 16)),
                         ),
@@ -228,6 +230,26 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       ],
                     ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: running ? null : () => _scan(dollar: true),
+                      icon: running && _dollarMode
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.attach_money),
+                      label: Text(running && _dollarMode
+                          ? 'Scanning \$${s.dollarMaxPrice.toStringAsFixed(0)} items…'
+                          : '\$${s.dollarMaxPrice.toStringAsFixed(0)} free-ship scan + seller bundles'),
+                      style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 12)),
+                    ),
                   ),
                 ),
                 Padding(
@@ -286,8 +308,13 @@ class _HomeScreenState extends State<HomeScreen> {
       );
 
   List<Widget> _resultSection(BuildContext context, ScanResult r) {
-    final deals = r.deals;
-    final border = r.borderline;
+    final deals = r.deals.where((e) => !e.isBundlePick).toList();
+    final border = r.borderline.where((e) => !e.isBundlePick).toList();
+    final bundle = r.results
+        .where((e) =>
+            e.isBundlePick &&
+            (e.verdict == Verdict.deal || e.verdict == Verdict.borderline))
+        .toList();
     final rejected = r.rejected;
     final errors = r.errors;
     final mins = r.finishedAt.difference(r.startedAt).inSeconds;
@@ -335,6 +362,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (border.isNotEmpty)
         _header(context, 'Borderline (${border.length})', Colors.orange),
       ...border.map((e) => ResultCard(result: e)),
+      ..._bundleSection(context, r, bundle),
       if (rejected.isNotEmpty || errors.isNotEmpty)
         Padding(
           padding: const EdgeInsets.only(top: 8),
@@ -351,6 +379,41 @@ class _HomeScreenState extends State<HomeScreen> {
         ...errors.map((e) => ResultCard(result: e, compact: true)),
       ],
     ];
+  }
+
+  /// Bundle picks grouped under the $1 find from the same seller, with the
+  /// order's total cost (find + picks, each with fee and tax).
+  List<Widget> _bundleSection(
+      BuildContext context, ScanResult r, List<CandidateResult> picks) {
+    if (picks.isEmpty) return const [];
+    final out = <Widget>[
+      _header(context, 'Seller bundles (${picks.length} pick${picks.length == 1 ? '' : 's'})',
+          Colors.blue),
+    ];
+    final bySeller = <int?, List<CandidateResult>>{};
+    for (final p in picks) {
+      bySeller.putIfAbsent(p.sellerId, () => []).add(p);
+    }
+    for (final entry in bySeller.entries) {
+      final find = r.results.firstWhere(
+          (e) => !e.isBundlePick && e.sellerId == entry.key,
+          orElse: () => entry.value.first);
+      final total = entry.value.fold<double>(0, (a, e) => a + e.landedCost) +
+          (find.isBundlePick ? 0 : find.landedCost);
+      final who = find.detail?.sellerLogin ?? '';
+      out.add(Padding(
+        padding: const EdgeInsets.fromLTRB(4, 6, 4, 2),
+        child: Text(
+          'With "${entry.value.first.bundleWith}"'
+          '${who.isEmpty ? '' : ' from $who'}: '
+          '${entry.value.length + (find.isBundlePick ? 0 : 1)} items, '
+          '\$${total.toStringAsFixed(2)} with fees and tax',
+          style: Theme.of(context).textTheme.bodyMedium,
+        ),
+      ));
+      out.addAll(entry.value.map((e) => ResultCard(result: e)));
+    }
+    return out;
   }
 
   Widget _header(BuildContext context, String text, Color color) => Padding(

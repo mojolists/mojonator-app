@@ -36,6 +36,14 @@ class AppSettings {
   List<SearchSpec> searches;
   String extraRules; // free-text additions to the judgment prompt
 
+  // "$1 free-ship" scan (Doug, Dec 10): cassettes, CDs and Blu-rays listed
+  // at [dollarMaxPrice] or less with free shipping, whose same-edition copies
+  // usually sell on eBay for at least [dollarSellsFor] (item price before
+  // shipping). Each find's seller is then checked for [bundlePicks] more.
+  double dollarMaxPrice;
+  double dollarSellsFor;
+  int bundlePicks;
+
   AppSettings({
     this.apiKey = '',
     this.model = 'claude-sonnet-5-5',
@@ -48,6 +56,9 @@ class AppSettings {
     this.skipSeen = true,
     List<SearchSpec>? searches,
     this.extraRules = '',
+    this.dollarMaxPrice = 1.0,
+    this.dollarSellsFor = 3.0,
+    this.bundlePicks = 5,
   }) : searches = searches ?? defaultSearches();
 
   static List<SearchSpec> defaultSearches() => const [
@@ -82,6 +93,11 @@ class SettingsStore {
         s.includeVeryGood = j['includeVeryGood'] != false;
         s.skipSeen = j['skipSeen'] != false;
         s.extraRules = (j['extraRules'] ?? '').toString();
+        s.dollarMaxPrice =
+            (j['dollarMaxPrice'] as num?)?.toDouble() ?? s.dollarMaxPrice;
+        s.dollarSellsFor =
+            (j['dollarSellsFor'] as num?)?.toDouble() ?? s.dollarSellsFor;
+        s.bundlePicks = (j['bundlePicks'] as num?)?.toInt() ?? s.bundlePicks;
         final list = j['searches'];
         if (list is List && list.isNotEmpty) {
           s.searches = list
@@ -113,6 +129,9 @@ class SettingsStore {
         'includeVeryGood': s.includeVeryGood,
         'skipSeen': s.skipSeen,
         'extraRules': s.extraRules,
+        'dollarMaxPrice': s.dollarMaxPrice,
+        'dollarSellsFor': s.dollarSellsFor,
+        'bundlePicks': s.bundlePicks,
         'searches': s.searches.map((e) => e.toJson()).toList(),
       }),
     );

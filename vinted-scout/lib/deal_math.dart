@@ -23,6 +23,14 @@ class DealMath {
   static double profit(double buyerTotal, double cost) =>
       ebayNet(buyerTotal) - cost;
 
+  /// Rough Vinted buyer price (incl. fee) for a seller price: $0.70 + 5%.
+  static double cheapInclFor(double sellerPrice) =>
+      sellerPrice + 0.70 + sellerPrice * 0.05;
+
+  /// $1 scan: the eBay buyer total that matches "sells for [itemPrice]
+  /// before shipping", counting his label as the shipping.
+  static double dollarBarTotal(double itemPrice) => itemPrice + SellCosts.label;
+
   /// eBay buyer total needed to clear [target] profit on a buy costing [cost].
   static double levelNeeded(double cost, double target) =>
       (cost + target + SellCosts.feeFixed + SellCosts.label + packaging) /
@@ -61,6 +69,38 @@ class CompChecks {
       final d = parseDate(c.date);
       return d != null && !d.isBefore(cutoff);
     }).length;
+  }
+
+  /// A sale's item price before shipping. A free-delivery sale counts as its
+  /// total minus his label, so free- and paid-shipping sales compare alike.
+  static double? itemPrice(Comp c) {
+    final ship = c.shipping ?? 0;
+    if (ship <= 0.01) {
+      final t = c.total ?? c.price;
+      if (t == null) return null;
+      final v = t - SellCosts.label;
+      return v < 0 ? 0 : v;
+    }
+    return c.price ?? (c.total == null ? null : c.total! - ship);
+  }
+
+  /// [latestLevel] on item prices before shipping ($1 scan bar).
+  static double? latestItemLevel(List<Comp> comps) {
+    final asItem = <Comp>[];
+    for (final c in comps) {
+      final v = itemPrice(c);
+      if (v == null) continue;
+      asItem.add(Comp(
+        date: c.date,
+        title: c.title,
+        price: c.price,
+        shipping: c.shipping,
+        total: v,
+        condition: c.condition,
+        sameEdition: c.sameEdition,
+      ));
+    }
+    return latestLevel(asItem);
   }
 
   /// Price off the latest sale or two: the newest sale if it is lower than

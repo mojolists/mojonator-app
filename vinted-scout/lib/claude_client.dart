@@ -133,6 +133,79 @@ For each pick, write the eBay Sold Items search query: the title words that iden
 
 Return ONLY compact JSON, no prose: {"candidates":[{"id":<vinted id>,"why":"<under 12 words>","ebay_query":"<query>","comp_condition":"sealed"|"used"}]} with at most the number of candidates requested, best first.''';
 
+  static const _dollarPickSystem = '''
+You help a US media reseller spot cheap Vinted listings (cassettes, CDs, Blu-rays priced about \$1) whose same-edition copies usually sell on eBay for at least a given item price (before shipping). You choose which ones are worth comping on eBay Sold Items. Report only; never suggest list prices.
+
+KEEP: titles with real collector or catalog demand at that level: out-of-print or less common CDs, soundtracks, metal, punk, hip-hop, jazz, classic country and soul originals, box sets, Japanese/import pressings sold in the US, sealed or OOP cassettes, boutique or OOP Blu-rays (Scream Factory, Arrow, Criterion, Kino, Shout), steelbooks, complete-series Blu-rays, anime sets, and anything priced far below what a copy fetches.
+SKIP: common titles that sell for under that level used (mainstream greatest-hits CDs, big 90s/2000s pop and country albums, recent blockbuster single-disc Blu-rays, kids/Disney, DVD-only items, VHS, blank media, empty cases, bundles of mixed items, vague titles).
+
+For each pick, write the eBay Sold Items search query naming the exact edition and format (e.g. "type o negative october rust cd", "the thing scream factory collector's edition blu-ray"). comp_condition: "sealed" for New with tags / New without tags or described sealed; otherwise "used". A cassette must be comped against cassette sales, never CD.
+
+Return ONLY compact JSON: {"candidates":[{"id":<vinted id>,"why":"<under 12 words>","ebay_query":"<query>","comp_condition":"sealed"|"used"}]} best first, at most the number requested.''';
+
+  /// Stage 1 for the $1 free-ship scan.
+  Future<List<Map<String, dynamic>>> pickDollarCandidates({
+    required List<VintedListing> listings,
+    required int maxCandidates,
+    required double sellsFor,
+    required String extraRules,
+  }) async {
+    final lines = listings.map((l) => l.compactLine).join('\n');
+    final user = '''
+Bar: same-edition copies usually sell on eBay for at least \$${sellsFor.toStringAsFixed(2)} item price (before shipping).
+${extraRules.trim().isEmpty ? '' : 'Extra rules from the reseller:\n${extraRules.trim()}\n'}
+Pick up to $maxCandidates candidates from these ${listings.length} Vinted listings (id | format | condition | incl price | title):
+
+$lines''';
+    return _candidatesFrom(await _ask(_dollarPickSystem, user, maxTokens: 8000));
+  }
+
+  static const _bundleSystem = '''
+You look through one Vinted seller's other listings for a US media reseller who just found a cheap cassette, CD or Blu-ray from this seller and wants to bundle more items into the same order. Pick only cassettes, CDs and Blu-rays (4K counts as Blu-ray) worth comping on eBay Sold Items at the bar given for their price. Skip DVDs, VHS, vinyl, books, clothes and anything else, common titles that sell for little, empty cases, and vague titles. Report only.
+
+For each pick give its format ("Cassette", "CD" or "Blu-ray"), the eBay Sold Items search query naming the exact edition and format, and comp_condition ("sealed" for New with tags / New without tags or described sealed, otherwise "used").
+
+Return ONLY compact JSON: {"candidates":[{"id":<vinted id>,"format":"CD","why":"<under 12 words>","ebay_query":"<query>","comp_condition":"sealed"|"used"}]} best first, at most the number requested. Return {"candidates":[]} if nothing fits.''';
+
+  /// Picks bundle candidates from a seller's other listings.
+  Future<List<Map<String, dynamic>>> pickBundle({
+    required List<VintedListing> listings,
+    required int maxPicks,
+    required double cheapMax,
+    required double sellsFor,
+    required double targetProfit,
+    required String extraRules,
+  }) async {
+    final lines = listings.map((l) => l.compactLine).join('\n');
+    String need(double incl) =>
+        DealMath.levelNeeded(DealMath.cost(incl), targetProfit).toStringAsFixed(2);
+    final user = '''
+Bars: an item with an incl price up to \$${cheapMax.toStringAsFixed(2)} needs same-edition copies that usually sell on eBay for at least \$${sellsFor.toStringAsFixed(2)} item price (before shipping). A pricier item needs an eBay buyer total (incl. shipping) of about \$${need(3)} at \$3, \$${need(5)} at \$5, \$${need(10)} at \$10 (his \$${targetProfit.toStringAsFixed(2)} profit after eBay fees, label and packaging).
+${extraRules.trim().isEmpty ? '' : 'Extra rules from the reseller:\n${extraRules.trim()}\n'}
+Pick up to $maxPicks items from this seller's ${listings.length} listings (id | format | condition | incl price | title):
+
+$lines''';
+    return _candidatesFrom(await _ask(_bundleSystem, user, maxTokens: 6000));
+  }
+
+  static List<Map<String, dynamic>> _candidatesFrom(String text) {
+    try {
+      final j = _extractJson(text);
+      final list = (j['candidates'] as List?) ?? const [];
+      return list.whereType<Map<String, dynamic>>().toList();
+    } on FormatException {
+      final out = <Map<String, dynamic>>[];
+      for (final m in RegExp(r'\{[^{}]*\}').allMatches(text)) {
+        try {
+          final o = jsonDecode(m.group(0)!);
+          if (o is Map<String, dynamic> && o.containsKey('id')) out.add(o);
+        } catch (_) {}
+      }
+      if (out.isEmpty) rethrow;
+      return out;
+    }
+  }
+
   Future<List<Map<String, dynamic>>> pickCandidates({
     required List<VintedListing> listings,
     required int maxCandidates,
@@ -198,6 +271,7 @@ List every same-edition sale from the last 90 days (up to 20), newest first, the
     required String ebayText,
     required VintedItemDetail? detail,
     required String extraRules,
+    String? barLine,
   }) async {
     final l = c.listing;
     final desc = detail == null
@@ -212,7 +286,7 @@ Title: ${l.title}
 Format searched: ${l.format}
 Vinted condition: ${l.condition}
 Price: \$${l.price.toStringAsFixed(2)} (\$${l.inclPrice.toStringAsFixed(2)} incl. fee); his cost with tax: \$${landedCost.toStringAsFixed(2)}
-eBay level needed for \$${targetProfit.toStringAsFixed(2)} profit: \$${levelNeeded.toStringAsFixed(2)}
+${barLine ?? 'eBay level needed for \$${targetProfit.toStringAsFixed(2)} profit: \$${levelNeeded.toStringAsFixed(2)}'}
 Same-edition sales needed in the last 90 days: ${CompChecks.minSales(l.format)} (today is ${_today()})
 Comp against: ${c.compCondition == 'sealed' ? 'sealed / Brand New sales' : 'Pre-Owned sales'}
 $desc${extraRules.trim().isEmpty ? '' : 'Extra rules from the reseller:\n${extraRules.trim()}\n'}

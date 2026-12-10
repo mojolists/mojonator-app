@@ -33,6 +33,7 @@ class VintedListing {
 class VintedItemDetail {
   final String description;
   final String sellerLogin;
+  final int? sellerId;
   final int sellerFeedbackCount;
   final bool? freeShipping;
   final String? shippingNote;
@@ -40,6 +41,7 @@ class VintedItemDetail {
   VintedItemDetail({
     required this.description,
     required this.sellerLogin,
+    this.sellerId,
     required this.sellerFeedbackCount,
     this.freeShipping,
     this.shippingNote,
@@ -115,6 +117,18 @@ class CandidateResult {
   final VintedItemDetail? detail;
   final String? error;
 
+  /// $1 scan: the eBay sold level as item price before shipping.
+  final double? itemLevel;
+
+  /// $1 scan: the bar this item was judged on, e.g. "sells for \$3+".
+  final String? bar;
+
+  /// Bundle pick: the title of the $1 find from the same seller.
+  final String? bundleWith;
+
+  /// Seller id, for grouping bundle picks with their find.
+  final int? sellerId;
+
   CandidateResult({
     required this.candidate,
     required this.landedCost,
@@ -128,9 +142,19 @@ class CandidateResult {
     required this.ebaySoldUrl,
     this.detail,
     this.error,
+    this.itemLevel,
+    this.bar,
+    this.bundleWith,
+    this.sellerId,
   });
 
   VintedListing get listing => candidate.listing;
+
+  bool get isBundlePick => bundleWith != null;
+
+  /// What reselling on Vinted at the eBay item level would leave (no fees).
+  double? get vintedMargin =>
+      itemLevel == null ? null : itemLevel! - landedCost;
 
   /// eBay profit after fees, label and packaging at the current level.
   double? get profit =>

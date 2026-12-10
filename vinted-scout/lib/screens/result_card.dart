@@ -37,6 +37,11 @@ class ResultCard extends StatelessWidget {
     b.writeln('${r.verdict.name.toUpperCase()}: ${l.title}');
     b.writeln('Vinted: ${_money(l.price)} / ${_money(l.inclPrice)} incl · '
         'cost with tax ${_money(r.landedCost)} · ${l.condition}');
+    if (r.itemLevel != null) {
+      b.writeln('eBay sells for ${_money(r.itemLevel)} before shipping (bar: ${r.bar}); '
+          'Vinted resale there ${_money(r.vintedMargin)}');
+    }
+    if (r.bundleWith != null) b.writeln('Bundle with: ${r.bundleWith}');
     if (r.currentLevel != null) {
       b.writeln('eBay current level: ${_money(r.currentLevel)}, profit after fees ${_money(r.profit)} — ${r.trend}');
     }
@@ -131,12 +136,27 @@ class ResultCard extends StatelessWidget {
               children: [
                 _kv('Vinted', '${_money(l.price)} / ${_money(l.inclPrice)} incl'),
                 _kv('Cost w/ tax', _money(r.landedCost), bold: true),
+                if (r.itemLevel != null)
+                  _kv('eBay sells for', _money(r.itemLevel), bold: true),
+                if (r.itemLevel != null)
+                  _kv('Vinted resale', _money(r.vintedMargin)),
                 if (r.currentLevel != null)
-                  _kv('eBay now', _money(r.currentLevel), bold: true),
+                  _kv(r.itemLevel != null ? 'eBay total' : 'eBay now',
+                      _money(r.currentLevel),
+                      bold: r.itemLevel == null),
                 if (r.currentLevel != null)
-                  _kv('Profit', _money(r.profit), bold: true),
+                  _kv(r.itemLevel != null ? 'eBay profit' : 'Profit',
+                      _money(r.profit),
+                      bold: r.itemLevel == null),
               ],
             ),
+            if (r.bar != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                'Bar: ${r.bar}${r.bundleWith == null ? '' : ' · bundle with "${r.bundleWith}"'}',
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
             if (r.trend.isNotEmpty) ...[
               const SizedBox(height: 6),
               Text('Trend: ${r.trend}', style: theme.textTheme.bodyMedium),

@@ -21,6 +21,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _minPrice;
   late final TextEditingController _target;
   late final TextEditingController _rules;
+  late final TextEditingController _dollarMax;
+  late final TextEditingController _dollarSells;
+  late final TextEditingController _bundlePicks;
   late final TextEditingController _newFormat;
   late final TextEditingController _newTerm;
   late List<SearchSpec> _searches;
@@ -40,6 +43,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _minPrice = TextEditingController(text: s.minVintedPrice.toStringAsFixed(2));
     _target = TextEditingController(text: s.targetProfit.toStringAsFixed(2));
     _rules = TextEditingController(text: s.extraRules);
+    _dollarMax = TextEditingController(text: s.dollarMaxPrice.toStringAsFixed(2));
+    _dollarSells = TextEditingController(text: s.dollarSellsFor.toStringAsFixed(2));
+    _bundlePicks = TextEditingController(text: '${s.bundlePicks}');
     _newFormat = TextEditingController();
     _newTerm = TextEditingController();
     _searches = List.of(s.searches);
@@ -49,7 +55,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
-    for (final c in [_key, _model, _pages, _max, _ship, _minPrice, _target, _rules, _newFormat, _newTerm]) {
+    for (final c in [_key, _model, _pages, _max, _ship, _minPrice, _target, _rules, _newFormat, _newTerm, _dollarMax, _dollarSells, _bundlePicks]) {
       c.dispose();
     }
     super.dispose();
@@ -67,6 +73,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     s.includeVeryGood = _veryGood;
     s.skipSeen = _skipSeen;
     s.extraRules = _rules.text;
+    s.dollarMaxPrice = (double.tryParse(_dollarMax.text) ?? 1.0).clamp(0.5, 20);
+    s.dollarSellsFor = (double.tryParse(_dollarSells.text) ?? 3.0).clamp(0, 500);
+    s.bundlePicks = (int.tryParse(_bundlePicks.text) ?? 5).clamp(0, 15);
     s.searches = _searches;
     await widget.store.save(s);
     if (mounted) Navigator.of(context).pop(true);
@@ -251,6 +260,51 @@ class _SettingsScreenState extends State<SettingsScreen> {
             'Deal test: Vinted price with fee + 8.25% tax (no Vinted shipping) vs the newest same-edition eBay sold comps '
             'including their shipping, after 13.6% + \$0.40 fees, \$4.39 label and \$1 packaging. Priced off the latest sale or two; '
             'needs 3 same-edition sales in 90 days (6 for cassettes).',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 20),
+          Text('\$1 free-ship scan', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _dollarMax,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                      labelText: 'Vinted price up to (\$)',
+                      helperText: 'Seller price, before fee',
+                      border: OutlineInputBorder()),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: TextField(
+                  controller: _dollarSells,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                      labelText: 'eBay sells for at least (\$)',
+                      helperText: 'Sold price before shipping',
+                      border: OutlineInputBorder()),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _bundlePicks,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+                labelText: 'Bundle picks to comp per seller',
+                helperText: '0 = skip the seller check',
+                border: OutlineInputBorder()),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Cassettes, CDs and Blu-rays at or under that price, any condition from New to Good, free shipping only. '
+            'A free-shipping eBay sale counts as its price minus the \$4.39 label. Same sales-count rule as above. '
+            'For each find, the seller\'s other items are read and the best bundle picks comped: '
+            'cheap picks against this bar, pricier ones against your profit bar.',
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 20),
