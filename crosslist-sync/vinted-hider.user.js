@@ -1,13 +1,13 @@
 // ==UserScript==
 // @name         Mojo Crosslist - Vinted hider
 // @namespace    https://mojolists.com/
-// @version      0.3.9
-// @description  Hides a Vinted listing when the Crosslist Sync program on this PC says its twin sold on eBay, puts a spare copy back up on Vinted after a Vinted sale, and keeps Mojonator's Vinted links and cross-listed marks up to date.
+// @version      0.4.0
+// @description  Reads (only reads) the Vinted inbox, purchases, offers and notifications hourly for the Garage HQ dashboard. Hides a Vinted listing when the Crosslist Sync program on this PC says its twin sold on eBay, puts a spare copy back up on Vinted after a Vinted sale, and keeps Mojonator's Vinted links and cross-listed marks up to date.
 // @match        https://www.vinted.com/*
 // @grant        GM_xmlhttpRequest
 // @connect      127.0.0.1
 // @connect      api.github.com
-// @require      https://mojolists.com/mojonator-app/vinted-merge.js?v=144
+// @require      https://mojolists.com/mojonator-app/vinted-merge.js?v=145
 // @run-at       document-idle
 // @updateURL    https://raw.githubusercontent.com/mojolists/mojonator-app/main/crosslist-sync/vinted-hider.user.js
 // @downloadURL  https://raw.githubusercontent.com/mojolists/mojonator-app/main/crosslist-sync/vinted-hider.user.js
@@ -178,6 +178,64 @@
     }
     if (q && q.want_orders) { try { await quickOrders(); } catch (e) {} } // 0.3.4: a sale email just came in - read the whole order now
     try { await mojoSync(); } catch (e) {} // 0.3.0
+    if (q && q.role === 'main' && verAtLeast(q.version, '0.4.0')) { try { await hqRead(); } catch (e) {} } // 0.4.0
+  }
+  /* ---- 0.4.0 (Doug 2026-12-10): Garage HQ dashboard. READ ONLY - it never likes, messages, offers, reprices or relists.
+     Once an hour, 8 AM - 10 PM, at a random minute, from this one tab on the main PC: the newest inbox conversations
+     (who, last line, unread), the order details of conversations that changed (Doug's purchases and their shipping status,
+     open offers on his listings) and the notification list. A Vinted check page or refusal (403/429) stops it for the day.
+     The program turns this into the dashboard; nothing here writes to Vinted. */
+  var HQKEY = '__mojo_hq', HQCONV = '__mojo_hq_conv';
+  function verAtLeast(v, want) { var a = String(v || '0').split('.').map(Number), b = want.split('.').map(Number); for (var i = 0; i < 3; i++) { if ((a[i] || 0) !== b[i]) return (a[i] || 0) > b[i]; } return true; }
+  function txInfo(cv) {
+    var t = cv && cv.transaction; if (!t) return null;
+    var code = Number(t.status) || 0, ship = Number(t.shipment_status) || 0;
+    return { side: t.current_user_side || '', txId: String(t.id || ''), title: String(t.item_title || '').slice(0, 120), offer: t.offer_price && t.offer_price.amount,
+      statusCode: code, ship: ship, status: code >= 500 ? 'canceled' : (code >= 450 ? 'completed' : (ship >= 300 ? 'shipped' : (code >= 200 ? 'paid' : 'offer'))),
+      at: cv.updated_at || '' };
+  }
+  function refused(e) { return /\b(403|429)\b/.test(String(e && e.message || e)); }
+  async function hqRead() {
+    var st = lget(HQKEY, {}), d = new Date(), h = d.getHours();
+    if (h < 8 || h >= 22 || st.stopDay === d.toDateString() || Date.now() < (st.next || 0)) return;
+    if (/\/items\/(new|\d+\/edit)|\/checkout/.test(location.pathname)) return;
+    st.next = Date.now() + (50 + Math.random() * 20) * 60000; lset(HQKEY, st);
+    var out = { inbox: [], buys: [], offers: [], notes: [], notesOk: null, diag: { helper: HVER } }, stop = false;
+    try {
+      var j = await vget('/api/v2/inbox?page=1&per_page=30'), convs = j.conversations || [], cache = lget(HQCONV, {}), opened = 0;
+      if (convs[0]) out.diag.convKeys = Object.keys(convs[0]).slice(0, 40);
+      for (var i = 0; i < convs.length; i++) {
+        var c = convs[i], who = String((c.opposite_user || {}).login || '');
+        out.inbox.push({ id: c.id, unread: !!(c.unread || c.is_unread), text: String(c.description || (c.last_message && c.last_message.body) || '').slice(0, 160),
+          at: c.updated_at || '', who: who, title: String(c.item_title || c.title || '').slice(0, 100) });
+        var key = c.id + '@' + (c.updated_at || ''), info = cache[key];
+        if (info === undefined && opened < 12 && Date.now() - Date.parse(c.updated_at || 0) < 21 * 86400000) {
+          opened++;
+          try { info = txInfo((await vget('/api/v2/conversations/' + c.id)).conversation); }
+          catch (e) { if (refused(e)) { stop = true; break; } info = null; }
+          cache[key] = info || false;
+          await sleep(1500 + Math.random() * 1500);
+        }
+        if (!info) continue;
+        if (info.side === 'buyer') out.buys.push(Object.assign({ conv: c.id, who: who }, info));
+        else if (info.status === 'offer' && info.offer) out.offers.push({ site: 'vinted', title: info.title, offer: info.offer, buyer: who, expires: null, url: 'https://www.vinted.com/inbox/' + c.id, at: c.updated_at || '' });
+      }
+      var ks = Object.keys(cache); if (ks.length > 500) ks.slice(0, ks.length - 400).forEach(function (k) { delete cache[k]; });
+      lset(HQCONV, cache);
+    } catch (e) { if (refused(e)) stop = true; out.diag.inboxErr = String(e.message || e).slice(0, 160); }
+    if (!stop) {
+      try {
+        var r = await vfetch('/api/v2/notifications?page=1&per_page=30', { headers: { accept: 'application/json' }, credentials: 'include' });
+        if (r.ok) {
+          var nj = await r.json(), list = nj.notifications || nj.items || []; out.notesOk = true;
+          if (list[0]) out.diag.noteKeys = Object.keys(list[0]).slice(0, 40);
+          out.notes = list.map(function (x) { return { id: x.id, text: String(x.body || x.text || x.message || x.title || '').replace(/<[^>]+>/g, ' ').slice(0, 240),
+            at: x.updated_at || x.created_at || x.created_at_ts || '', title: String(x.subject_title || x.item_title || '').slice(0, 100), read: !!x.is_read, link: x.link || x.url || '' }; });
+        } else { out.notesOk = false; out.diag.notesStatus = r.status; if (r.status === 403 || r.status === 429) stop = true; }
+      } catch (e) { out.notesOk = false; out.diag.notesErr = String(e.message || e).slice(0, 160); }
+    }
+    if (stop) { st.stopDay = d.toDateString(); lset(HQKEY, st); out.diag.stopped = 'Vinted refused a read - no more dashboard reads today'; }
+    await local('POST', '/hq', out);
   }
   /* ---- 0.3.0 (2026-11-17): keep Mojonator's Vinted links and "eBay + Vinted" marks current, from this always-open tab.
      Why: Mojonator only learned about Vinted listings when its own sync was run, and that had not happened since Nov 8.
@@ -195,7 +253,7 @@
     return { get: function (k) { return m[k]; }, set: function (k, v) { m[k] = v; dirty = true; },
       save: function () { if (!dirty) return; var ks = Object.keys(m); if (ks.length > 600) ks.slice(0, ks.length - 500).forEach(function (k) { delete m[k]; }); lset(CKEY, m); } };
   }
-  function slimOrders(list) { return (list || []).map(function (o) { return { txId: o.txId, itemIds: o.itemIds, side: o.side, sale: o.sale, statusCode: o.statusCode, date: o.date, title: o.title }; }); }
+  function slimOrders(list) { return (list || []).map(function (o) { return { txId: o.txId, itemIds: o.itemIds, side: o.side, sale: o.sale, statusCode: o.statusCode, date: o.date, title: o.title, status: o.status, price: o.price }; }); }
   async function quickOrders() {
     if (typeof MojoVinted === 'undefined' || !MojoVinted.readOrders) return;
     var c = convCache(), list = await MojoVinted.readOrders(vget, { cache: c, days: 3, pages: 1 }); c.save();
@@ -281,7 +339,8 @@
     var cc = convCache(), snap = await MojoVinted.collect(vget, MEMBER, runnerLog(), { cache: cc, days: 60 }); cc.save();
     snap.vintedOnly = lget('__mojo_vinted_only_log', []);
     if (!snap.wardrobe.length) return;
-    var out = { items: snap.wardrobe.map(function (o) { return { id: o.id, title: o.title, closed: o.closed, closing: o.closing, hidden: o.hidden, url: o.url, photos: o.photos }; }), orders: slimOrders(snap.orders) };
+    var out = { items: snap.wardrobe.map(function (o) { return { id: o.id, title: o.title, closed: o.closed, closing: o.closing, hidden: o.hidden, url: o.url, photos: o.photos,
+      favs: o.favs, views: o.views, created: o.created, price: o.price }; }), orders: slimOrders(snap.orders) }; // 0.4.0: counts for the dashboard
     var cfg = null; try { cfg = await local('GET', '/ghtoken'); } catch (e) {}
     var hash = hashOf(snap), need = hash !== st.hash || Date.now() - (st.synced || 0) > 12 * 3600 * 1000;
     if (cfg && cfg.token && cfg.repo && need) {

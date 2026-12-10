@@ -121,3 +121,11 @@ Updating a PC: replace `crosslist-sync.exe` (close the window first, start it ag
 - Not in watch mode. Off switch: `"relist_on_vinted": false`. Delay after the sale: `relist_delay_minutes` (5).
 - Failure: retried once after 20 min, then a high alert "Relist on Vinted failed: <title>". Not done after 45 min: "Relist on Vinted waiting".
 - Tests: `python tests/test_relist.py path/to/data.json` (and the older tests/test_crosslist.py still pass).
+
+## 0.4.0 - Garage HQ dashboard (2026-12-10)
+On the main PC the program now also builds the Garage HQ dashboard (https://mojolists.com/mojonator-app/hq/) every ~10 minutes, read-only:
+eBay sales / to pack / shipped / your purchases / messages / Best Offers (hourly: listings with watchers, views if the eBay sign-in allows),
+Vinted pickup and "should have arrived" emails from the Gmail inbox, and the Vinted inbox / purchases / offers / notifications that the
+browser helper (0.4.0) reads once an hour in the daytime. The data is encrypted on this PC and published as hq.enc on the hq-data branch.
+The first run sends "Your Garage HQ dashboard link" to the phone: open it once on each device. The 2-day Vinted report windows alert the phone
+when they open, at 24 h left and at 6 h left, until "Got it" is tapped on the page. Optional config: "hq": {"token": "...", "enabled": true}.

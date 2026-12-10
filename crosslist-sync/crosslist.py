@@ -22,8 +22,9 @@ import base64, csv, email, email.policy, html, imaplib, json, os, re, smtplib, s
 import urllib.error, urllib.parse, urllib.request
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hq  # 0.4.0: Garage HQ dashboard data
 
-VERSION = '0.3.6'
+VERSION = '0.4.0'
 BASE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, 'frozen', False) else __file__))
 CONFIG_FILE = os.path.join(BASE, 'config.json')
 STATE_FILE = os.path.join(BASE, 'state.json')
@@ -460,6 +461,7 @@ class Service:
         self.alerts = Alerts(cfg, self.state); self.links = Links(cfg, self.state)
         self.ebay = Ebay(cfg); self.mail = Mail(cfg)
         self.report = []; self.started = now()
+        self.hq = hq.HQ(self, sys.modules[__name__])  # 0.4.0
 
     live = property(lambda self: self.cfg.get('mode') == 'live' and not self.dry)
     backup = property(lambda self: self.cfg.get('role') == 'backup')
@@ -787,7 +789,8 @@ class Service:
             ids = [str(i) for i in (o.get('itemIds') or []) if str(i).isdigit()]
             if not ids or not o.get('txId'): continue
             clean.append({'txId': str(o['txId']), 'itemIds': ids, 'side': str(o.get('side') or ''), 'sale': bool(o.get('sale')), 'statusCode': o.get('statusCode'),
-                          'date': str(o.get('date') or '')[:25], 'title': str(o.get('title') or '')[:120]})
+                          'date': str(o.get('date') or '')[:25], 'title': str(o.get('title') or '')[:120],
+                          'status': str(o.get('status') or ''), 'price': o.get('price')})  # 0.4.0: for the dashboard (to pack / outgoing / sales today)
         if self.dry: return len(clean)
         old = {(o['txId'], o['sale']) for o in self.vinted_orders()}
         keep = {o['txId']: o for o in self.vinted_orders()}
@@ -915,6 +918,8 @@ class Service:
             log('baseline done: existing orders and emails recorded; watching for new sales from now on (%d linked Vinted records)' % self.links.count)
         try: self.check_queue()
         except Exception as e: log('queue check failed: %s' % e)
+        try: self.hq.tick()  # 0.4.0: Garage HQ dashboard (main PC only; read-only on eBay, Gmail and Vinted)
+        except Exception as e: log('HQ dashboard update failed: %s' % e); log(traceback.format_exc(limit=3))
         self.state['last_cycle'] = now(); self.state['last_ok'] = ok
         self.save()
         url = self.cfg.get('healthcheck_url')
@@ -951,6 +956,8 @@ def make_handler(svc):
             elif self.path.startswith('/ghtoken'):  # 0.3.0: the browser helper keeps Mojonator's Vinted links up to date with this
                 g = svc.cfg.get('github', {})
                 self._send(200, {'token': g.get('token') or '', 'repo': g.get('repo') or '', 'role': 'backup' if svc.backup else 'main', 'version': VERSION})
+            elif self.path.startswith('/hq-link'):  # 0.4.0: the dashboard unlock link (this PC only)
+                self._send(200, {'link': svc.hq.link() if svc.hq.st.get('key') else None})
             elif self.path.startswith('/status'):
                 with lock:
                     s = svc.state
@@ -991,7 +998,9 @@ def make_handler(svc):
                     for u in o.get('photos') or []:
                         m = PHOTO_RE.search(u or '')
                         if m and m.group(1) not in codes: codes.append(m.group(1))
-                    items.append({'id': str(o.get('id')), 'title': o.get('title') or '', 'closed': bool(o.get('closed')), 'closing': str(o.get('closing') or ''), 'hidden': bool(o.get('hidden')), 'url': o.get('url') or '', 'codes': codes})
+                    items.append({'id': str(o.get('id')), 'title': o.get('title') or '', 'closed': bool(o.get('closed')), 'closing': str(o.get('closing') or ''), 'hidden': bool(o.get('hidden')), 'url': o.get('url') or '', 'codes': codes,
+                                  # 0.4.0: for the dashboard (helper 0.4.0+ sends these)
+                                  'favs': o.get('favs'), 'views': o.get('views'), 'created': o.get('created'), 'price': o.get('price'), 'photo': ((o.get('photos') or [''])[0] or '')})
                 with lock:
                     svc.state['browser_seen'] = now()
                     if items:
@@ -1012,6 +1021,16 @@ def make_handler(svc):
                 except Exception: body = {}
                 with lock: svc.state['browser_seen'] = now()
                 svc.relisted(body)
+                self._send(200, {'ok': True})
+            elif self.path.startswith('/hq'):  # 0.4.0: inbox, purchases, offers and notifications read by the browser helper for the dashboard
+                try: body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
+                except Exception: body = {}
+                with lock:
+                    svc.state['browser_seen'] = now()
+                    keep = {'at': iso(), 'inbox': (body.get('inbox') or [])[:40], 'buys': (body.get('buys') or [])[:60], 'offers': (body.get('offers') or [])[:30],
+                            'notes': (body.get('notes') or [])[:60], 'notesOk': body.get('notesOk'), 'diag': body.get('diag')}
+                    save_json(svc.hq.vfile, keep)
+                log('Dashboard: Vinted inbox %d, purchases %d, offers %d, notifications %s from the browser helper' % (len(keep['inbox']), len(keep['buys']), len(keep['offers']), len(keep['notes']) if keep['notesOk'] is not False else 'n/a'))
                 self._send(200, {'ok': True})
             elif self.path.startswith('/orders'):  # 0.3.4: recent Vinted sales with every item in each (from Vinted's messages)
                 try: body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')

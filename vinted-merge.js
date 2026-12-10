@@ -18,7 +18,7 @@
        orders:[{txId,title,price,date,status}], runner:[{vintedId,ebayItemId,title,price,listedAt}] } */
 (function (root) {
   'use strict';
-  var VERSION = 'v11'; // v11: a runner record whose eBay listing Mojonator hasn't seen yet gets a stub eBay record at once (2026-12-05); v10: a deleted Vinted listing never flips an item that is still live on eBay to 'sourced' - it goes back to eBay-only (2026-12-04); v9: a listing the other PC's helper parked in the confirm queue before the run's exact pair (or Vinted-only record) reached it is healed - the exact record wins (2026-11-28); v8: sold orders come from Vinted's messages (my_orders is gone), a bundle's items are matched by item id and its total is split (2026-11-27); v7: a Vinted-only listing (Mojo Lister Vinted checkbox) is ALWAYS its own new item, made before any title matching, and syncAll never auto-links by title (MOJO_VINTED_V7_NEWITEM, Doug 2026-11-18: a newly listed item is not the one that already exists); v6: a title match is never a link - only exact eBay item numbers are (2026-11-17); v5: syncAll() marks cross-listed items at once (MOJO_VINTED_V5_CROSSMARK); v2: listing photo URLs (vintedPhotos); v3: multi-copy items (quantity) split one copy per Vinted listing; v4: cross-listed items (crossStatus, MOJO_SYNC_V7_CROSSLIST)
+  var VERSION = 'v12'; // v12: wardrobe entries carry favorites, views and listing time for the Garage HQ dashboard (2026-12-10); v11: a runner record whose eBay listing Mojonator hasn't seen yet gets a stub eBay record at once (2026-12-05); v10: a deleted Vinted listing never flips an item that is still live on eBay to 'sourced' - it goes back to eBay-only (2026-12-04); v9: a listing the other PC's helper parked in the confirm queue before the run's exact pair (or Vinted-only record) reached it is healed - the exact record wins (2026-11-28); v8: sold orders come from Vinted's messages (my_orders is gone), a bundle's items are matched by item id and its total is split (2026-11-27); v7: a Vinted-only listing (Mojo Lister Vinted checkbox) is ALWAYS its own new item, made before any title matching, and syncAll never auto-links by title (MOJO_VINTED_V7_NEWITEM, Doug 2026-11-18: a newly listed item is not the one that already exists); v6: a title match is never a link - only exact eBay item numbers are (2026-11-17); v5: syncAll() marks cross-listed items at once (MOJO_VINTED_V5_CROSSMARK); v2: listing photo URLs (vintedPhotos); v3: multi-copy items (quantity) split one copy per Vinted listing; v4: cross-listed items (crossStatus, MOJO_SYNC_V7_CROSSLIST)
   var STOP = {}; 'cd cds dvd dvds blu ray bluray the of a an and with new like good very used disc discs edition lot in to for by on movie movies album'.split(' ').forEach(function (w) { STOP[w] = 1; });
 
   function toks(s) {
@@ -381,7 +381,10 @@
     function pageW(p) {
       return fetchJson('/api/v2/wardrobe/' + memberId + '/items?page=' + p + '&per_page=96&order=newest_first').then(function (j) {
         (j.items || []).forEach(function (o) {
-          wardrobe.push({ id: o.id, title: o.title, price: o.price && o.price.amount, cond: o.status, closed: !!o.is_closed, reserved: !!o.is_reserved, hidden: !!o.is_hidden, closing: o.item_closing_action || '', url: o.url, photos: photoUrls(o) });
+          // v12 (2026-12-10): favorites, views and the listing time, for the Garage HQ dashboard
+          var ph0 = o.photo || (o.photos || [])[0] || {}, hr = ph0.high_resolution || {};
+          wardrobe.push({ id: o.id, title: o.title, price: o.price && o.price.amount, cond: o.status, closed: !!o.is_closed, reserved: !!o.is_reserved, hidden: !!o.is_hidden, closing: o.item_closing_action || '', url: o.url, photos: photoUrls(o),
+                          favs: o.favourite_count != null ? Number(o.favourite_count) : null, views: o.view_count != null ? Number(o.view_count) : null, created: hr.timestamp || null });
         });
         var tp = (j.pagination && j.pagination.total_pages) || 1;
         if (p < tp && p < 50) return pageW(p + 1);

@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0F1216">
+<link rel="manifest" href="manifest.json">
+<title>Garage HQ</title>
+<!-- MOJO_HQ_V1 (2026-12-10). Garage HQ: Doug's eBay + Vinted dashboard. Static page; the data is built by Crosslist Sync on
+     X512, encrypted there, and published as hq.enc on this repo's hq-data branch. This page decrypts it in the browser with
+     the key from the unlock link (#k=...), kept in this browser only. No eBay or GitHub token on any device. -->
+<style>
+:root{--bg:#0F1216;--panel:#1A1F26;--card:#232A33;--line:#2A313B;--text:#E8EAED;--muted:#A3ACB8;--ebay:#A9C8FF;--ebaybg:#1E3354;--vin:#7FE0CF;--vinbg:#153A34;--warn:#FFD08A;--warnbg:#3A2A10;--bad:#FFA3A3;--badbg:#3D1A1A}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+a{color:#8DB8FF}a:hover{color:#B9D3FF}
+.wrap{max-width:1600px;margin:0 auto;padding:20px;display:flex;flex-direction:column;gap:16px}
+header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px}
+h1{margin:0;font-size:26px;letter-spacing:-.01em}
+h2{margin:0;font-size:16px}
+.muted{color:var(--muted)}.small{font-size:12px}
+.pills{display:flex;flex-wrap:wrap;gap:6px}
+.pill{padding:5px 10px;border-radius:999px;background:var(--panel);color:#C9CFD7;font-size:12px}
+.pill.ok{background:var(--vinbg);color:var(--vin)}.pill.bad{background:var(--badbg);color:var(--bad)}
+.panel{background:var(--panel);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.row{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start}
+.needs{flex-direction:row;flex-wrap:wrap;align-items:center}
+.chip{text-decoration:none;padding:9px 13px;border-radius:10px;background:var(--card);color:var(--text);font-weight:600}
+.chip.warn{background:var(--warnbg);color:var(--warn)}.chip.bad{background:var(--badbg);color:var(--bad)}
+.kpi{flex:1 1 170px;background:var(--panel);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:4px}
+.kpi b{font-size:30px}
+.site{display:inline-block;padding:1px 7px;border-radius:6px;font-size:11px;font-weight:600;white-space:nowrap}
+.site.ebay{background:var(--ebaybg);color:var(--ebay)}.site.vinted{background:var(--vinbg);color:var(--vin)}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:separate;border-spacing:0;font-size:13px}
+th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+tbody tr:last-child td{border-bottom:0}
+.loc{font-weight:700;white-space:nowrap}
+.item{display:flex;flex-direction:column;gap:2px;text-decoration:none;color:var(--text);padding:9px 11px;border-radius:10px;background:var(--card)}
+.item .top{display:flex;justify-content:space-between;gap:8px;font-size:12px}
+.unread{border-left:3px solid #8DB8FF}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
+.card{display:flex;flex-direction:column;gap:4px;text-decoration:none;color:var(--text)}
+.card .img{width:100%;aspect-ratio:1/1;border-radius:10px;background:#2A313B center/cover no-repeat}
+.card .t{font-size:13px;font-weight:600;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.red{color:var(--bad);font-weight:600}.amber{color:var(--warn)}.green{color:var(--vin)}
+button.got{font:inherit;font-size:12px;font-weight:600;padding:6px 10px;border-radius:8px;border:0;background:var(--vinbg);color:var(--vin);cursor:pointer;min-height:32px}
+.empty{color:var(--muted);font-size:13px}
+.lock{max-width:520px;margin:12vh auto;padding:24px;background:var(--panel);border-radius:14px;display:flex;flex-direction:column;gap:12px}
+.lock input{font:inherit;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text)}
+.lock button{font:inherit;font-weight:600;padding:10px;border-radius:8px;border:0;background:#2F5FB3;color:#fff;cursor:pointer}
+.toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--vinbg);color:var(--vin);padding:10px 16px;border-radius:10px;font-weight:600;display:none}
+body.wall{font-size:16px}body.wall .wrap{max-width:none}
+@media (max-width:600px){.wrap{padding:12px}.kpi b{font-size:24px}h1{font-size:22px}}
+</style>
+</head>
+<body>
+<div id="app"><div class="lock"><h1>Garage HQ</h1><p class="muted">Loading…</p></div></div>
+<div class="toast" id="toast"></div>
+<script>
+(function () {
+  'use strict';
+  var DATA_URL = 'https://raw.githubusercontent.com/mojolists/mojonator-app/hq-data/hq.enc';
+  var KEY = 'mojo_hq_key', GOT = 'mojo_hq_got', REFRESH = 2 * 60 * 1000;
+  var app = document.getElementById('app'), data = null, lastErr = '';
+  if (/[?&]wall\b/.test(location.search)) document.body.classList.add('wall');
+
+  // ---- the key: from the unlock link once, then kept in this browser only
+  function takeKeyFrom(s) { var m = String(s || '').match(/#k=([A-Za-z0-9_-]{40,})/) || String(s || '').match(/^([A-Za-z0-9_-]{40,})$/); return m ? m[1] : ''; }
+  var k = takeKeyFrom(location.hash);
+  if (k) { try { localStorage.setItem(KEY, k); } catch (e) {} history.replaceState(null, '', location.pathname + location.search); }
+  function getKey() { try { return localStorage.getItem(KEY) || ''; } catch (e) { return ''; } }
+
+  // ---- decryption (same scheme as hq.py: HMAC-SHA256 counter stream, HMAC tag, zlib)
+  function b64(s) { var b = atob(s), u = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+  function b64url(s) { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return b64(s); }
+  function cat(a, b) { var u = new Uint8Array(a.length + b.length); u.set(a); u.set(b, a.length); return u; }
+  async function hk(raw) { return crypto.subtle.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']); }
+  async function prf(key, msg) { return new Uint8Array(await crypto.subtle.sign('HMAC', key, msg)); }
+  async function open(box, keyStr) {
+    var master = await hk(b64url(keyStr));
+    var ek = await hk(await prf(master, new TextEncoder().encode('mojo-hq enc'))), mk = await hk(await prf(master, new TextEncoder().encode('mojo-hq mac')));
+    var n = b64(box.n), c = b64(box.c), t = b64(box.t), want = await prf(mk, cat(n, c));
+    if (want.length !== t.length || want.some(function (x, i) { return x !== t[i]; })) throw new Error('This link does not unlock the dashboard (wrong or old key).');
+    var out = new Uint8Array(c.length), jobs = [];
+    for (var i = 0; i < c.length; i += 32) {
+      (function (i) { var ctr = new Uint8Array(4); new DataView(ctr.buffer).setUint32(0, i / 32); jobs.push(prf(ek, cat(n, ctr)).then(function (ks) { for (var j = 0; j < 32 && i + j < c.length; j++) out[i + j] = c[i + j] ^ ks[j]; })); })(i);
+    }
+    await Promise.all(jobs);
+    var txt = await new Response(new Blob([out]).stream().pipeThrough(new DecompressionStream('deflate'))).text();
+    return JSON.parse(txt);
+  }
+
+  // ---- small DOM helpers (all text goes in as text, never as HTML)
+  function h(tag, attrs) {
+    var el = document.createElement(tag);
+    for (var a in attrs || {}) {
+      var v = attrs[a]; if (v == null || v === false) continue;
+      if (a === 'class') el.className = v; else if (a === 'text') el.textContent = v; else if (a === 'style') el.setAttribute('style', v);
+      else if (a === 'href') { if (/^https:\/\//.test(v) || v.charAt(0) === '#') { el.setAttribute('href', v); if (v.charAt(0) !== '#') { el.target = '_blank'; el.rel = 'noopener noreferrer'; } } }
+      else if (a.slice(0, 2) === 'on') el.addEventListener(a.slice(2), v); else el.setAttribute(a, v);
+    }
+    for (var i = 2; i < arguments.length; i++) add(el, arguments[i]);
+    return el;
+  }
+  function add(el, c) { if (c == null || c === false) return; if (Array.isArray(c)) c.forEach(function (x) { add(el, x); }); else el.appendChild(typeof c === 'object' ? c : document.createTextNode(String(c))); }
+  function site(s) { return h('span', { class: 'site ' + (s === 'vinted' ? 'vinted' : 'ebay'), text: s === 'vinted' ? 'Vinted' : 'eBay' }); }
+  function money(v) { var n = Number(v); return isNaN(n) ? '' : '$' + n.toFixed(2); }
+  function ts(v) { if (!v) return 0; if (typeof v === 'number') return v > 1e11 ? v / 1000 : v; var t = Date.parse(v); return isNaN(t) ? 0 : t / 1000; }
+  function when(v) {
+    var t = ts(v); if (!t) return ''; var d = new Date(t * 1000), now = new Date();
+    var time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    if (d.toDateString() === now.toDateString()) return time;
+    var y = new Date(now); y.setDate(now.getDate() - 1); if (d.toDateString() === y.toDateString()) return 'Yesterday ' + time;
+    return d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+  }
+  function left(deadline) { var s = deadline - Date.now() / 1000; if (s <= 0) return 'closed'; var hh = Math.floor(s / 3600), mm = Math.floor(s % 3600 / 60); return hh >= 24 ? Math.floor(hh / 24) + 'd ' + (hh % 24) + 'h left' : hh + 'h ' + mm + 'm left'; }
+  function gotSet() { try { return JSON.parse(localStorage.getItem(GOT) || '{}'); } catch (e) { return {}; } }
+  function toast(msg) { var t = document.getElementById('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(function () { t.style.display = 'none'; }, 6000); }
+
+  // ---- screens
+  function lockScreen(msg, noPaste) {
+    if (noPaste) { app.replaceChildren(h('div', { class: 'lock' }, h('h1', { text: 'Garage HQ' }), h('p', { class: 'muted', text: msg }), h('p', { class: 'small muted', text: 'This page tries again every 2 minutes.' }))); return; }
+    var inp = h('input', { placeholder: 'Paste your dashboard link here', 'aria-label': 'Dashboard link' });
+    app.replaceChildren(h('div', { class: 'lock' }, h('h1', { text: 'Garage HQ' }),
+      h('p', { class: 'muted', text: msg || 'This device is not unlocked yet. Open the "Your Garage HQ dashboard link" alert on your phone, or paste that link here. You only do this once per device.' }),
+      inp, h('button', { onclick: function () { var k = takeKeyFrom(inp.value); if (!k) { inp.value = ''; inp.placeholder = 'That is not the dashboard link'; return; } localStorage.setItem(KEY, k); load(); }, text: 'Unlock this device' })));
+  }
+
+  function table(cols, rows, empty) {
+    if (!rows.length) return h('p', { class: 'empty', text: empty });
+    return h('div', { class: 'scroll' }, h('table', null,
+      h('thead', null, h('tr', null, cols.map(function (c) { return h('th', { scope: 'col', style: c[1] ? 'width:' + c[1] : null, text: c[0] }); }))),
+      h('tbody', null, rows.map(function (r) { return h('tr', null, r.map(function (c) { return c && c.nodeType ? c : h('td', null, c); })); }))));
+  }
+  function td(cls, content) { return h('td', { class: cls }, content); }
+
+  function render() {
+    var d = data, got = gotSet(), now = Date.now() / 1000;
+    var wins = (d.windows || []).map(function (w) { return Object.assign({}, w, { gotit: w.gotit || !!got[w.id] }); });
+    var openWins = wins.filter(function (w) { return !w.gotit && w.deadline > now; });
+    var unread = (d.ebayUnread || 0) + (d.vintedUnread || 0);
+    var stale = now - ts(d.at) > 40 * 60;
+
+    var head = h('header', null,
+      h('div', null, h('h1', { text: 'Garage HQ' }), h('div', { class: 'small muted', text: 'Updated ' + when(d.at) + ' by ' + (d.pc || 'X512') + ' · Crosslist Sync ' + (d.version || '') })),
+      h('div', { class: 'pills' },
+        stale ? h('span', { class: 'pill bad', text: 'No update for ' + Math.round((now - ts(d.at)) / 60) + ' min - is X512 on?' }) : null,
+        (function () { // one pill when every source is fresh; otherwise name the stale ones
+          var old = Object.keys(d.sources || {}).filter(function (k) { return now - ts(d.sources[k]) > (/Vinted \(browser/.test(k) ? 3 * 3600 : 40 * 60); });
+          return old.length ? old.map(function (k) { return h('span', { class: 'pill bad', text: k + ' last read ' + when(d.sources[k]) }); }) : h('span', { class: 'pill ok', text: 'All sources up to date' });
+        })(),
+        (d.issues || []).length ? h('a', { class: 'pill bad', href: '#issues', text: d.issues.length + ' problem' + (d.issues.length > 1 ? 's' : '') }) : null));
+
+    var next = openWins[0];
+    var needs = h('section', { class: 'panel needs', 'aria-label': 'Needs you' },
+      h('span', { class: 'small muted', style: 'font-weight:600;letter-spacing:.08em;text-transform:uppercase', text: 'Needs you' }),
+      h('a', { class: 'chip' + ((d.pack || []).length ? ' warn' : ''), href: '#pack', text: (d.pack || []).length + ' to pack' }),
+      next ? h('a', { class: 'chip ' + (next.deadline - now < 24 * 3600 ? 'bad' : 'warn'), href: '#incoming', text: openWins.length + ' Vinted report window' + (openWins.length > 1 ? 's' : '') + ' · next ' + left(next.deadline) }) : h('span', { class: 'chip', text: 'No Vinted windows open' }),
+      h('a', { class: 'chip', href: '#inbox', text: (d.offers || []).length + ' offer' + ((d.offers || []).length === 1 ? '' : 's') }),
+      h('a', { class: 'chip', href: '#inbox', text: unread + ' unread' }),
+      (function () { var p = wins.filter(function (w) { return w.kind === 'pickup' && !w.gotit && w.deadline > now; }).length; return p ? h('a', { class: 'chip warn', href: '#incoming', text: p + ' pickup' + (p > 1 ? 's' : '') + ' ready' }) : null; })());
+
+    var s = d.sales || {}, t = d.traffic || {}, dash = function (v) { return v == null ? '-' : String(v); };
+    var kpis = h('section', { class: 'row', 'aria-label': 'Today' },
+      h('div', { class: 'kpi' }, h('span', { class: 'small muted', text: 'eBay sales today' }), h('b', { style: 'color:#8DB8FF', text: dash((s.ebay || {}).count) }), h('span', { class: 'small muted', text: money((s.ebay || {}).total) })),
+      h('div', { class: 'kpi' }, h('span', { class: 'small muted', text: 'Vinted sales today' }), h('b', { style: 'color:#5FD9C4', text: dash((s.vinted || {}).count) }), h('span', { class: 'small muted', text: money((s.vinted || {}).total) })),
+      h('div', { class: 'kpi' }, h('span', { class: 'small muted', text: 'eBay views today' }), h('b', { text: dash(t.ebayViews) }), h('span', { class: 'small muted', text: t.ebayViews == null ? 'needs eBay traffic access' : 'from eBay traffic report' })),
+      h('div', { class: 'kpi' }, h('span', { class: 'small muted', text: 'Vinted views today' }), h('b', { text: dash(t.vintedViews) }), h('span', { class: 'small muted', text: 'since midnight' })),
+      h('div', { class: 'kpi' }, h('span', { class: 'small muted', text: 'New watchers · favorites' }), h('b', { text: dash(t.newWatchers) + ' · ' + dash(t.newFavs) }), h('span', { class: 'small muted', text: 'eBay · Vinted, since midnight' })));
+
+    var pack = h('section', { class: 'panel', id: 'pack', style: 'flex:1 1 360px' },
+      h('div', { style: 'display:flex;justify-content:space-between;align-items:baseline' }, h('h2', { text: 'To pack' }), h('span', { class: 'small muted', text: 'by location' })),
+      table([['Loc', '16%'], ['Item', '54%'], ['Site', '12%'], ['Sold', '18%']], (d.pack || []).map(function (p) {
+        return [td('loc', p.loc || '?'), td('', [h('a', { href: p.url, style: 'color:inherit;text-decoration:none', text: p.title }), p.qty > 1 ? h('b', { text: ' ×' + p.qty }) : null]), td('', site(p.site)), td('muted', when(p.at))];
+      }), 'Nothing to pack.'));
+
+    var winById = {}; wins.forEach(function (w) { winById[w.id] = w; });
+    function winCell(w) {
+      if (!w) return td('muted', '');
+      if (w.gotit) return td('green', 'Got it');
+      if (w.deadline <= now) return td('muted', 'Window closed');
+      var cls = w.deadline - now < 24 * 3600 ? 'red' : 'amber';
+      return td('', [h('div', { class: cls, text: left(w.deadline) }), h('div', { class: 'small muted', text: 'by ' + new Date(w.deadline * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }) }),
+        h('button', { class: 'got', onclick: function () { gotIt(w.id); }, text: 'Got it' })]);
+    }
+    var incRows = (d.incoming || []).map(function (i) {
+      var w = winById[i.window], st = i.status || '';
+      if (w && w.kind === 'pickup') st = 'Ready for pickup' + (w.shop ? ' · ' + w.shop : '');
+      else if (w && w.kind === 'notice') st = 'Vinted says it should have arrived';
+      else if (w) st = 'Delivered';
+      return [td('', h('a', { href: i.url, style: 'color:inherit;text-decoration:none', text: i.title })), td('', site(i.site)),
+        td(w ? (w.kind === 'pickup' ? 'amber' : 'red') : (i.stale ? 'amber' : ''), (i.stale && !w ? 'No update in 6+ days · ' : '') + st + (i.who ? ' · ' + i.who : '')), winCell(w)];
+    });
+    var used = {}; (d.incoming || []).forEach(function (i) { if (i.window) used[i.window] = 1; });
+    wins.filter(function (w) { return !used[w.id]; }).forEach(function (w) {
+      var st = w.kind === 'pickup' ? 'Ready for pickup' + (w.shop ? ' · ' + w.shop : '') : (w.kind === 'notice' ? 'Vinted says it should have arrived' : 'Delivered');
+      incRows.unshift([td('', w.title), td('', site('vinted')), td(w.kind === 'pickup' ? 'amber' : 'red', st), winCell(w)]);
+    });
+    var ship = h('section', { class: 'panel', style: 'flex:1.4 1 460px' },
+      h('h2', { text: 'Outgoing' }),
+      table([['Item', '44%'], ['Site', '12%'], ['Where it is', '44%']], (d.outgoing || []).map(function (o) {
+        return [td('', o.title), td('', site(o.site)), td('', o.url ? h('a', { href: o.url, text: 'Shipped ' + when(o.shipped) + (o.carrier ? ' · ' + o.carrier : '') + ' · track' }) : 'Shipped ' + when(o.shipped))];
+      }), 'Nothing shipped in the last 10 days.'),
+      h('h2', { id: 'incoming', style: 'margin-top:6px', text: 'Incoming (your buys)' }),
+      table([['Item', '34%'], ['Site', '12%'], ['Status', '28%'], ['Report-by window', '26%']], incRows, 'Nothing on the way.'));
+
+    function item(site_, top, right, line, href, isUnread) {
+      return h('a', { class: 'item' + (isUnread ? ' unread' : ''), href: href }, h('span', { class: 'top' }, h('span', null, site(site_), ' ', h('span', { style: 'font-weight:600', text: top })), h('span', { class: 'muted', text: right })), h('span', { text: line }));
+    }
+    var msgs = [];
+    (d.ebayMsgs || []).forEach(function (m) { msgs.push({ at: m.at, el: item('ebay', m.from, when(m.at), m.subject, 'https://mesg.ebay.com/mesgweb/ViewMessages/0', !m.read) }); });
+    (d.vintedInbox || []).forEach(function (m) { msgs.push({ at: ts(m.at), el: item('vinted', m.who || 'Vinted', when(m.at), (m.title ? m.title + ': ' : '') + (m.text || ''), 'https://www.vinted.com/inbox/' + m.id, m.unread) }); });
+    msgs.sort(function (a, b) { return b.at - a.at; });
+    var inbox = h('section', { class: 'panel', id: 'inbox', style: 'flex:1 1 340px' },
+      h('h2', { text: 'Offers' }),
+      (d.offers || []).length ? (d.offers || []).map(function (o) { return item(o.site, o.title, o.expires ? 'expires ' + when(o.expires) : when(o.at), 'Offer ' + money(o.offer) + (o.price ? ' on ' + money(o.price) : '') + (o.buyer ? ' · ' + o.buyer : ''), o.url); }) : h('p', { class: 'empty', text: 'No open offers.' }),
+      h('h2', { style: 'margin-top:4px', text: 'Messages' }),
+      msgs.length ? msgs.slice(0, 12).map(function (m) { return m.el; }) : h('p', { class: 'empty', text: 'No messages in the last week.' }));
+
+    function cards(list) {
+      return h('div', { class: 'cards' }, list.map(function (c) {
+        var stats = [c.views != null ? c.views + ' views' : null, c.watch ? c.watch + ' watch' : null, c.favs ? c.favs + ' favs' : null].filter(Boolean).join(' · ') || 'no interest yet';
+        return h('a', { class: 'card', href: c.url }, h('div', { class: 'img', style: /^https:\/\//.test(c.pic || '') ? 'background-image:url("' + c.pic.replace(/["\\()]/g, '') + '")' : null }),
+          h('span', { class: 't', text: c.title }), h('span', { class: 'small muted', text: c.sites + (c.listed ? ' · ' + c.listed.slice(5) : '') + (c.loc ? ' · ' + c.loc : '') }), h('span', { class: 'small', text: stats }));
+      }));
+    }
+    var week = h('section', { class: 'panel', id: 'week' },
+      h('div', { style: 'display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;align-items:baseline' }, h('h2', { text: 'Listed in the last 7 days' }), h('span', { class: 'small muted', text: (d.week || []).length + ' items · most interest first' })),
+      (d.week || []).length ? cards(d.week) : h('p', { class: 'empty', text: 'Nothing listed this week.' }));
+    var interest = h('section', { class: 'panel', style: 'flex:1 1 420px' }, h('h2', { text: 'Most interest (all stock)' }), (d.interest || []).length ? cards(d.interest) : h('p', { class: 'empty', text: 'No watchers or favorites yet.' }));
+    var ticker = h('section', { class: 'panel', id: 'ticker', style: 'flex:1 1 320px' }, h('h2', { text: 'Sale ticker (24 h)' }),
+      (d.ticker || []).length ? (d.ticker || []).map(function (x) { return h('div', { class: 'small' }, h('span', { class: 'muted', text: when(x.at) + ' · ' }), x.title); }) : h('p', { class: 'empty', text: 'No alerts in the last day.' }));
+    var issues = (d.issues || []).length ? h('section', { class: 'panel', id: 'issues' }, h('h2', { text: 'Problems' }), d.issues.map(function (x) { return h('div', { class: 'small red', text: x }); })) : null;
+
+    app.replaceChildren(h('div', { class: 'wrap' }, head, needs, kpis, h('div', { class: 'row' }, pack, ship, inbox), week, h('div', { class: 'row' }, interest, ticker), issues));
+  }
+
+  function gotIt(id) {
+    var g = gotSet(); g[id] = Date.now(); try { localStorage.setItem(GOT, JSON.stringify(g)); } catch (e) {}
+    render();
+    if (data && data.topic) fetch('https://ntfy.sh/' + data.topic, { method: 'POST', body: 'gotit ' + id }).then(function () { toast('Got it - those alerts stop.'); }).catch(function () { toast('Saved here; X512 will hear about it next time this page can reach ntfy.'); });
+  }
+
+  var live = null;
+  function listen() {
+    if (live || !data || !data.ntfy || !window.EventSource) return;
+    live = new EventSource('https://ntfy.sh/' + data.ntfy + '/sse');
+    live.onmessage = function (ev) {
+      try { var j = JSON.parse(ev.data); if (!j.title || /dashboard link/i.test(j.title)) return; data.ticker = [{ at: j.time, title: j.title }].concat(data.ticker || []).slice(0, 15); render(); toast(j.title); } catch (e) {}
+    };
+  }
+
+  async function load() {
+    var key = getKey();
+    if (!key) { lockScreen(); return; }
+    try {
+      var r = await fetch(DATA_URL + '?t=' + Date.now(), { cache: 'no-store' });
+      if (!r.ok) throw new Error(r.status === 404 ? 'X512 has not published any dashboard data yet.' : 'Could not download the data (HTTP ' + r.status + ').');
+      data = await open(await r.json(), key);
+      lastErr = ''; render(); listen();
+    } catch (e) {
+      lastErr = String(e.message || e);
+      if (/does not unlock/.test(lastErr)) { localStorage.removeItem(KEY); lockScreen(lastErr + ' Open the newest dashboard link.'); return; }
+      if (data) { render(); toast(lastErr); } else lockScreen(lastErr, true);
+    }
+  }
+  load();
+  setInterval(function () { if (!document.hidden || document.body.classList.contains('wall')) load(); }, REFRESH);
+  setInterval(function () { if (data) render(); }, 60 * 1000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) load(); });
+})();
+</script>
+</body>
+</html>
