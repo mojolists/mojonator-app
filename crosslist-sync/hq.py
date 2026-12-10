@@ -182,13 +182,21 @@ def classify_mail(raw):
     if not shop:
         m = re.search(r"(?:pick(?:ed)? ?up (?:at|from)|Vinted Go (?:Shop|shop|location|point)\s*[:-])\s*([A-Z][A-Za-z0-9&' -]{2,40}?)(?=[.,!\n]|$| is | has )", s)
         if m: shop = m.group(1).strip()
-    if re.search(r'sold an item', subject, re.I): kind = 'sale'
+    offer = None
+    mo = re.match(r'\s*New offer for (.+?)\s*$', subject, re.I)
+    mr = re.search(r'refund for ["\u201c](.+?)["\u201d]', subject, re.I) or re.search(r'return (?:for|of) ["\u201c](.+?)["\u201d]', subject, re.I)
+    if mo:  # 0.4.2: someone offered on one of Doug's Vinted listings
+        kind = 'offer'; titles = [re.sub(r'\s+-\s+[A-Z0-9 ]{1,12}$', '', mo.group(1)).strip()] + titles
+        am = re.search(r'\$\s?(\d+(?:\.\d{2})?)', text); offer = am.group(1) if am else None
+    elif mr:  # 0.4.2: a refund/return closes that order's report window
+        kind = 'refund'; titles = [mr.group(1).strip()] + titles
+    elif re.search(r'sold an item', subject, re.I): kind = 'sale'
     elif SELLER_SIDE_RE.search(s): kind = 'seller'
     elif PICKUP_RE.search(s): kind = 'pickup'
     elif NOTICE_RE.search(s): kind = 'notice'
     elif re.search(r'\bdelivered\b', s, re.I): kind = 'delivered'
     else: kind = 'other'
-    return {'id': mid, 'at': at, 'subject': subject[:140], 'kind': kind, 'titles': titles[:6], 'shop': shop, 'text': text[:240]}
+    return {'id': mid, 'at': at, 'subject': subject[:140], 'kind': kind, 'titles': titles[:6], 'shop': shop, 'text': text[:240], 'offer': offer}
 
 
 # ---------------------------------------------------------------- the builder
@@ -342,8 +350,8 @@ class HQ:
         g = self.svc.cfg.get('gmail') or {}
         if not g.get('app_password'): raise RuntimeError('no Gmail app password in config.json')
         cut = self.c.now() - 10 * 86400
-        if self.cache.get('mail_cv') != 2:  # classifier changed: read every email again
-            self.cache['mails'] = []; self.cache['mail_uids'] = {}; self.cache['mail_cv'] = 2
+        if self.cache.get('mail_cv') != 3:  # classifier changed: read every email again
+            self.cache['mails'] = []; self.cache['mail_uids'] = {}; self.cache['mail_cv'] = 3
         kept = {m['id']: m for m in self.cache.get('mails', []) if m.get('id') and (m.get('at') or 0) > cut}
         M = imaplib.IMAP4_SSL('imap.gmail.com', 993, ssl_context=ssl.create_default_context(), timeout=60)
         try:
@@ -465,6 +473,11 @@ class HQ:
                 continue
             wins[k] = {'id': wid, 'title': title or ev.get('subject') or 'Vinted order', 'kind': ev['kind'], 'shop': ev.get('shop') or '',
                        'start': ev['at'], 'deadline': ev['at'] + WINDOW_HOURS * 3600, 'gotit': wid in got}
+        for m in mails:  # 0.4.2: a refund or return for the same title closes the window (no more alerts)
+            if m.get('kind') != 'refund' or not m.get('titles'): continue
+            for w in wins.values():
+                if norm(w['title']) and (norm(w['title']) in norm(m['titles'][0]) or norm(m['titles'][0]) in norm(w['title'])) and (m.get('at') or 0) >= w['start'] - 3 * 86400:
+                    w['done'] = 'Refund / return'; w['gotit'] = True
         windows = [w for w in wins.values() if now - w['deadline'] < 86400]
         windows.sort(key=lambda w: w['deadline'])
 
@@ -486,7 +499,16 @@ class HQ:
         # messages and offers
         e_msgs = [m for m in msgs if m['from'].lower() != 'ebay'][:12]
         v_inbox = (vin.get('inbox') or [])[:12]
-        all_offers = sorted([o for o in offers] + (vin.get('offers') or []), key=lambda o: o.get('expires') or 9e9)
+        v_offers, seen_o = [], set()   # 0.4.2: Vinted "New offer for ..." emails from the last 2 days, newest per title
+        for m in sorted(mails, key=lambda m: -(m.get('at') or 0)):
+            if m.get('kind') != 'offer' or not m.get('titles') or now - (m.get('at') or 0) > 2 * 86400: continue
+            k = norm(m['titles'][0])
+            if k in seen_o: continue
+            seen_o.add(k)
+            v_offers.append({'site': 'vinted', 'title': m['titles'][0], 'offer': m.get('offer'), 'buyer': '', 'expires': None, 'url': 'https://www.vinted.com/inbox', 'at': m.get('at')})
+        for o in vin.get('offers') or []:
+            if norm(o.get('title')) not in seen_o: v_offers.append(o)
+        all_offers = sorted(list(offers), key=lambda o: o.get('expires') or 9e9) + sorted(v_offers, key=lambda o: -_iso_ts(o.get('at')))
 
         # listings: last 7 days (Mojonator's original listed date) + views / watchers / favorites
         act = {a['id']: a for a in (self.cache.get('active') or [])}

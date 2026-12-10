@@ -181,6 +181,7 @@ body.wall{font-size:16px}body.wall .wrap{max-width:none}
     var winById = {}; wins.forEach(function (w) { winById[w.id] = w; });
     function winCell(w) {
       if (!w) return td('muted', '');
+      if (w.done) return td('green', w.done);
       if (w.gotit) return td('green', 'Got it');
       if (w.deadline <= now) return td('muted', 'Window closed');
       var cls = w.deadline - now < 24 * 3600 ? 'red' : 'amber';
@@ -217,7 +218,7 @@ body.wall{font-size:16px}body.wall .wrap{max-width:none}
     msgs.sort(function (a, b) { return b.at - a.at; });
     var inbox = h('section', { class: 'panel', id: 'inbox', style: 'flex:1 1 340px' },
       h('h2', { text: 'Offers' }),
-      (d.offers || []).length ? (d.offers || []).map(function (o) { return item(o.site, o.title, o.expires ? 'expires ' + when(o.expires) : when(o.at), 'Offer ' + money(o.offer) + (o.price ? ' on ' + money(o.price) : '') + (o.buyer ? ' · ' + o.buyer : ''), o.url); }) : h('p', { class: 'empty', text: 'No open offers.' }),
+      (d.offers || []).length ? (d.offers || []).map(function (o) { return item(o.site, o.title, o.expires ? 'expires ' + when(o.expires) : when(o.at), (o.offer ? 'Offer ' + money(o.offer) : 'New offer') + (o.price ? ' on ' + money(o.price) : '') + (o.buyer ? ' · ' + o.buyer : ''), o.url); }) : h('p', { class: 'empty', text: 'No open offers.' }),
       h('h2', { style: 'margin-top:4px', text: 'Messages' }),
       msgs.length ? msgs.slice(0, 12).map(function (m) { return m.el; }) : h('p', { class: 'empty', text: 'No messages in the last week.' }));
 

@@ -35,6 +35,10 @@ c5 = H.classify_mail(mail("We'll take it from here! #SPXSAT126916019537", '<p>Th
 assert c5['kind'] == 'seller', c5
 c6 = H.classify_mail(mail("We're all set for SpeedX to take over #SPXSAT1", '<p>Your Vinted Go drop-off at Pronto Media is complete.</p>'))
 assert c6['kind'] == 'seller', c6
+c7 = H.classify_mail(mail('New offer for The Fixx Greatest Hits Cassette 1989 MCA - A3', '<p>tapefan offered $4.50 for your item.</p>'))
+assert c7['kind'] == 'offer' and c7['titles'][0] == 'The Fixx Greatest Hits Cassette 1989 MCA' and c7['offer'] == '4.50', c7
+c8 = H.classify_mail(mail('Your refund for "Horror DVD bundle" is on its way', '<p>x</p>'))
+assert c8['kind'] == 'refund' and c8['titles'][0] == 'Horror DVD bundle', c8
 c3 = H.classify_mail(mail('Your item was delivered', '<p>The buyer has received the item. Payment released to your balance.</p>'))
 assert c3['kind'] == 'seller', c3
 c4 = H.classify_mail(mail('You sold an item on Vinted', '<p>x</p>'))
@@ -102,7 +106,7 @@ X.save_json(X.WARD_FILE, {'items': [{'id': '9001', 'title': 'Phil Collins Face V
                                     {'id': '9002', 'title': 'TMNT Blu-ray', 'closed': False, 'favs': 6, 'views': 33, 'created': now - 5 * 86400, 'photo': ''}]})
 X.save_json(X.ORDERS_FILE, {'orders': [{'txId': 'v1', 'itemIds': ['9001'], 'side': 'seller', 'sale': True, 'statusCode': 230, 'status': 'paid', 'price': '6.00',
                                         'date': time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(now - 1200)), 'title': 'Phil Collins Face Value CD'}]})
-mails = [dict(c1, uid='1', at=int(now - 3600)), dict(c2, uid='2', at=int(now - 40 * 3600))]
+mails = [dict(c1, uid='1', at=int(now - 3600)), dict(c2, uid='2', at=int(now - 40 * 3600)), dict(c7, uid='3', at=int(now - 1800))]
 svc.hq.vinted_mail = lambda: mails
 X.save_json(svc.hq.vfile, {'at': X.iso(), 'inbox': [{'id': 77, 'unread': True, 'text': 'Can you bundle the two Fastway tapes?', 'at': X.iso(now - 900), 'who': 'tapefan', 'title': 'Fastway tape'}],
                           'buys': [{'conv': 88, 'who': 'cassetteseller', 'title': '11 cassette lot', 'status': 'shipped', 'at': X.iso(now - 2 * 86400)}],
@@ -126,7 +130,8 @@ assert w['kind'] == 'pickup' and w['shop'] == 'Pronto Media' and abs(w['deadline
 hor = [x for x in d['windows'] if x['title'] == 'Horror DVD bundle'][0]
 assert hor['deadline'] - now < 9 * 3600, hor
 assert d['ebayUnread'] == 1 and d['ebayMsgs'][0]['from'] == 'buyer9', d['ebayMsgs']
-assert {o['title'] for o in d['offers']} == {'Princess Bride Criterion', 'Saw DVD'}, d['offers']
+assert {o['title'] for o in d['offers']} == {'Princess Bride Criterion', 'Saw DVD', 'The Fixx Greatest Hits Cassette 1989 MCA'}, d['offers']
+assert [o for o in d['offers'] if o['title'].startswith('The Fixx')][0]['offer'] == '4.50'
 wk = {c['title']: c for c in d['week']}
 assert 'Rod Stewart Out Of Order Cassette' in wk and 'Fall Out Boy Videos DVD' in wk and 'TMNT Blu-ray' in wk and 'Old one' not in wk, list(wk)
 assert wk['Rod Stewart Out Of Order Cassette']['watch'] == 4 and wk['Rod Stewart Out Of Order Cassette']['loc'] == 'A3'
@@ -148,6 +153,12 @@ svc.hq.tick(); assert len(sent) == n, sent[n:]
 d2 = json.loads(H.unseal(key, json.loads(__import__('base64').b64decode(published[-1]))))
 assert [x for x in d2['windows'] if x['id'] == hor['id']][0]['gotit'] is True
 print('repeat / got-it ok')
+
+# a refund email closes the window
+mails.append(dict(c8, uid='4', at=int(now - 600))); svc.hq.st['tick_at'] = 0; svc.hq.tick()
+d3 = json.loads(H.unseal(key, json.loads(__import__('base64').b64decode(published[-1]))))
+assert [x for x in d3['windows'] if x['title'] == 'Horror DVD bundle'][0].get('done') == 'Refund / return'
+print('offers + refund ok')
 
 # backup PC never builds or publishes
 cfg2 = dict(cfg, role='backup'); svc2 = X.Service(cfg2); svc2.ebay = FakeEbay(); m = len(published); svc2.hq.tick(); assert len(published) == m
