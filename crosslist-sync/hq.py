@@ -252,7 +252,11 @@ class HQ:
         if offers is None: offers = self.cache.get('offers', [])
         if heavy:
             act = part('eBay listings', self.ebay_active)
-            if act is not None: self.cache['active'] = act
+            if act is not None:
+                self.cache['active'] = act
+                pics = self.cache.setdefault('pics', {})
+                for a in act:
+                    if a.get('pic'): pics[a['id']] = a['pic']
             views = self.ebay_views(issues)
             if views is not None: self.cache['views'] = views
             self.cache['heavy_at'] = self.c.now()
@@ -343,6 +347,22 @@ class HQ:
             issues.append('eBay views: %s' % str(ex)[:120])
         return out
 
+    # ---- photos (0.4.3): eBay from the hourly listings pass, else one GetItem per sold listing (remembered)
+    def ebay_pic(self, iid, budget):
+        pics = self.cache.setdefault('pics', {})
+        if not iid: return ''
+        if iid in pics: return pics[iid]
+        if budget[0] <= 0: return ''
+        budget[0] -= 1
+        try:
+            x = self.svc.ebay.call('GetItem', '<ItemID>%s</ItemID><OutputSelector>Item.PictureDetails</OutputSelector>' % iid)
+            pic = html.unescape(self.c.xval(x, 'GalleryURL') or (re.findall(r'<PictureURL>(.*?)</PictureURL>', x) or [''])[0])
+        except Exception: pic = ''
+        pics[iid] = pic
+        if len(pics) > 6000:
+            for k in list(pics)[:1000]: pics.pop(k, None)
+        return pic
+
     # ---- Gmail: Vinted purchase notices
     def vinted_mail(self):
         """Vinted emails from the last 10 days, in All Mail AND Trash (Doug trashes mail as it comes in - 2026-12-10).
@@ -425,18 +445,39 @@ class HQ:
         sales = {'ebay': {'count': len(e_today), 'total': round(sum(o['total'] for o in e_today), 2)},
                  'vinted': {'count': len(v_today), 'total': round(sum(float(o.get('price') or 0) for o in v_today), 2)}}
 
+        budget = [12]
+        epic = lambda iid: self.ebay_pic(iid, budget)
+        vpic = lambda vid: ((ward.get(str(vid)) or {}).get('photo') or '')
+
+        # sales in the last 24 h, with the item photo and how many items were in the order (0.4.3)
+        recent = []
+        for o in sold:
+            if now - o['created'] > 86400 or not o['lines']: continue
+            first = o['lines'][0]
+            recent.append({'site': 'ebay', 'at': o['created'], 'title': first['title'], 'count': sum(l['qty'] for l in o['lines']),
+                           'pic': epic(first['itemId']), 'total': o['total'], 'url': 'https://www.ebay.com/sh/ord/details?orderid=' + o['id']})
+        for o in v_orders:
+            t = _iso_ts(o.get('date'))
+            if not t or now - t > 86400: continue
+            ids = [str(i) for i in (o.get('itemIds') or [])]
+            rec = by_vinted.get(ids[0]) if ids else None
+            title = o.get('title') or (rec or {}).get('title') or (ward.get(ids[0]) or {}).get('title') if ids else o.get('title')
+            recent.append({'site': 'vinted', 'at': t, 'title': title or 'Vinted sale', 'count': max(1, len(ids)), 'pic': vpic(ids[0]) if ids else '',
+                           'total': float(o.get('price') or 0), 'url': 'https://www.vinted.com/inbox'})
+        recent.sort(key=lambda r: -r['at'])
+
         # to pack
         pack = []
         for o in sold:
             if o['paid'] and not o['shipped'] and o['status'] in ('Completed', 'Active', ''):
                 for ln in o['lines']:
-                    pack.append({'site': 'ebay', 'title': ln['title'], 'qty': ln['qty'], 'loc': loc(by_ebay.get(ln['itemId']), ln['sku']), 'at': o['paid'],
+                    pack.append({'site': 'ebay', 'title': ln['title'], 'qty': ln['qty'], 'loc': loc(by_ebay.get(ln['itemId']), ln['sku']), 'at': o['paid'], 'pic': epic(ln['itemId']),
                                  'buyer': o['buyer'], 'url': 'https://www.ebay.com/sh/ord/details?orderid=' + o['id']})
         for o in v_orders:
             if o.get('status') != 'paid': continue
             for vid in o.get('itemIds') or []:
                 rec = by_vinted.get(str(vid)); w = ward.get(str(vid)) or {}
-                pack.append({'site': 'vinted', 'title': (rec or {}).get('title') or w.get('title') or o.get('title') or '', 'qty': 1, 'loc': loc(rec),
+                pack.append({'site': 'vinted', 'title': (rec or {}).get('title') or w.get('title') or o.get('title') or '', 'qty': 1, 'loc': loc(rec), 'pic': w.get('photo') or '',
                              'at': _iso_ts(o.get('date')), 'url': 'https://www.vinted.com/inbox'})
         pack.sort(key=lambda p: (p['loc'] or '~', p['title'].lower()))
 
@@ -445,10 +486,13 @@ class HQ:
         for o in sold:
             if o['shipped'] and now - o['shipped'] < 10 * 86400:
                 out.append({'site': 'ebay', 'title': ' + '.join(l['title'] for l in o['lines'])[:120], 'who': o['buyer'], 'shipped': o['shipped'],
+                            'pic': epic(o['lines'][0]['itemId']) if o['lines'] else '', 'count': sum(l['qty'] for l in o['lines']),
                             'carrier': o['carrier'], 'tracking': o['tracking'], 'url': track_url(o['carrier'], o['tracking'])})
         for o in v_orders:
             if o.get('status') == 'shipped':
-                out.append({'site': 'vinted', 'title': o.get('title') or '', 'who': '', 'shipped': _iso_ts(o.get('date')), 'carrier': '', 'tracking': '', 'url': 'https://www.vinted.com/inbox'})
+                ids = [str(i) for i in (o.get('itemIds') or [])]
+                out.append({'site': 'vinted', 'title': o.get('title') or '', 'who': '', 'shipped': _iso_ts(o.get('date')), 'carrier': '', 'tracking': '', 'url': 'https://www.vinted.com/inbox',
+                            'pic': vpic(ids[0]) if ids else '', 'count': max(1, len(ids))})
         out.sort(key=lambda o: -o['shipped'])
 
         # 2-day report windows (Doug's Vinted purchases): Vinted's "should have arrived" notice, a pickup-ready email or a delivered email
@@ -550,7 +594,7 @@ class HQ:
         return {'sales': sales, 'traffic': traffic, 'pack': pack[:60], 'outgoing': out[:30], 'incoming': inc[:30], 'windows': windows,
                 'ebayMsgs': e_msgs, 'ebayUnread': len([m for m in msgs if not m['read'] and m['from'].lower() != 'ebay']),
                 'vintedInbox': v_inbox, 'vintedUnread': len([m for m in v_inbox if m.get('unread')]),
-                'offers': all_offers[:20], 'week': week[:40], 'interest': interest, 'ticker': self.ticker(),
+                'offers': all_offers[:20], 'week': week[:40], 'interest': interest, 'ticker': self.ticker(), 'recentSales': recent[:30],
                 'mailKinds': [{'subject': m['subject'], 'kind': m['kind']} for m in sorted(mails, key=lambda m: -(m.get('at') or 0))[:15]]}
 
     def _card(self, title, listed, a, w, views, eid, vid, location):

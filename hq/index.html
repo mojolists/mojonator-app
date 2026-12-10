@@ -49,6 +49,10 @@ tbody tr:last-child td{border-bottom:0}
 .red{color:var(--bad);font-weight:600}.amber{color:var(--warn)}.green{color:var(--vin)}
 button.got{font:inherit;font-size:12px;font-weight:600;padding:6px 10px;border-radius:8px;border:0;background:var(--vinbg);color:var(--vin);cursor:pointer;min-height:32px}
 .empty{color:var(--muted);font-size:13px}
+.thumb{position:relative;flex:none;border-radius:8px;background:#2A313B center/cover no-repeat}
+.thumb .n{position:absolute;right:-6px;top:-6px;min-width:20px;height:20px;padding:0 5px;border-radius:10px;background:#E8EAED;color:#0F1216;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.withpic{display:flex;gap:10px;align-items:center}
+.sale{display:flex;gap:12px;align-items:center;text-decoration:none;color:var(--text);padding:6px 0;border-bottom:1px solid var(--line)}
 .lock{max-width:520px;margin:12vh auto;padding:24px;background:var(--panel);border-radius:14px;display:flex;flex-direction:column;gap:12px}
 .lock input{font:inherit;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text)}
 .lock button{font:inherit;font-weight:600;padding:10px;border-radius:8px;border:0;background:#2F5FB3;color:#fff;cursor:pointer}
@@ -107,6 +111,11 @@ body.wall{font-size:16px}body.wall .wrap{max-width:none}
     return el;
   }
   function add(el, c) { if (c == null || c === false) return; if (Array.isArray(c)) c.forEach(function (x) { add(el, x); }); else el.appendChild(typeof c === 'object' ? c : document.createTextNode(String(c))); }
+  function thumb(pic, count, px) {   // 0.4.3: item photo, with Vinted-style count when the order had several items
+    var ok = /^https:\/\//.test(pic || '');
+    return h('div', { class: 'thumb', style: 'width:' + px + 'px;height:' + px + 'px' + (ok ? ';background-image:url("' + pic.replace(/["\\()]/g, '') + '")' : '') },
+      count > 1 ? h('span', { class: 'n', text: String(count) }) : null);
+  }
   function site(s) { return h('span', { class: 'site ' + (s === 'vinted' ? 'vinted' : 'ebay'), text: s === 'vinted' ? 'Vinted' : 'eBay' }); }
   function money(v) { var n = Number(v); return isNaN(n) ? '' : '$' + n.toFixed(2); }
   function ts(v) { if (!v) return 0; if (typeof v === 'number') return v > 1e11 ? v / 1000 : v; var t = Date.parse(v); return isNaN(t) ? 0 : t / 1000; }
@@ -175,7 +184,7 @@ body.wall{font-size:16px}body.wall .wrap{max-width:none}
     var pack = h('section', { class: 'panel', id: 'pack', style: 'flex:1 1 360px' },
       h('div', { style: 'display:flex;justify-content:space-between;align-items:baseline' }, h('h2', { text: 'To pack' }), h('span', { class: 'small muted', text: 'by location' })),
       table([['Loc', '16%'], ['Item', '54%'], ['Site', '12%'], ['Sold', '18%']], (d.pack || []).map(function (p) {
-        return [td('loc', p.loc || '?'), td('', [h('a', { href: p.url, style: 'color:inherit;text-decoration:none', text: p.title }), p.qty > 1 ? h('b', { text: ' ×' + p.qty }) : null]), td('', site(p.site)), td('muted', when(p.at))];
+        return [td('loc', p.loc || '?'), td('', h('div', { class: 'withpic' }, thumb(p.pic, p.qty, 40), h('span', null, h('a', { href: p.url, style: 'color:inherit;text-decoration:none', text: p.title }), p.qty > 1 ? h('b', { text: ' ×' + p.qty }) : null))), td('', site(p.site)), td('muted', when(p.at))];
       }), 'Nothing to pack.'));
 
     var winById = {}; wins.forEach(function (w) { winById[w.id] = w; });
@@ -204,7 +213,7 @@ body.wall{font-size:16px}body.wall .wrap{max-width:none}
     var ship = h('section', { class: 'panel', style: 'flex:1.4 1 460px' },
       h('h2', { text: 'Outgoing' }),
       table([['Item', '44%'], ['Site', '12%'], ['Where it is', '44%']], (d.outgoing || []).map(function (o) {
-        return [td('', o.title), td('', site(o.site)), td('', o.url ? h('a', { href: o.url, text: 'Shipped ' + when(o.shipped) + (o.carrier ? ' · ' + o.carrier : '') + ' · track' }) : 'Shipped ' + when(o.shipped))];
+        return [td('', h('div', { class: 'withpic' }, thumb(o.pic, o.count, 40), h('span', { text: o.title }))), td('', site(o.site)), td('', o.url ? h('a', { href: o.url, text: 'Shipped ' + when(o.shipped) + (o.carrier ? ' · ' + o.carrier : '') + ' · track' }) : 'Shipped ' + when(o.shipped))];
       }), 'Nothing shipped in the last 10 days.'),
       h('h2', { id: 'incoming', style: 'margin-top:6px', text: 'Incoming (your buys)' }),
       table([['Item', '34%'], ['Site', '12%'], ['Status', '28%'], ['Report-by window', '26%']], incRows, 'Nothing on the way.'));
@@ -233,8 +242,13 @@ body.wall{font-size:16px}body.wall .wrap{max-width:none}
       h('div', { style: 'display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;align-items:baseline' }, h('h2', { text: 'Listed in the last 7 days' }), h('span', { class: 'small muted', text: (d.week || []).length + ' items · most interest first' })),
       (d.week || []).length ? cards(d.week) : h('p', { class: 'empty', text: 'Nothing listed this week.' }));
     var interest = h('section', { class: 'panel', style: 'flex:1 1 420px' }, h('h2', { text: 'Most interest (all stock)' }), (d.interest || []).length ? cards(d.interest) : h('p', { class: 'empty', text: 'No watchers or favorites yet.' }));
-    var ticker = h('section', { class: 'panel', id: 'ticker', style: 'flex:1 1 320px' }, h('h2', { text: 'Sale ticker (24 h)' }),
-      (d.ticker || []).length ? (d.ticker || []).map(function (x) { return h('div', { class: 'small' }, h('span', { class: 'muted', text: when(x.at) + ' · ' }), x.title); }) : h('p', { class: 'empty', text: 'No alerts in the last day.' }));
+    var sales = (d.liveSales || []).concat(d.recentSales || []);
+    var ticker = h('section', { class: 'panel', id: 'ticker', style: 'flex:1 1 320px' }, h('h2', { text: 'Sales (24 h)' }),
+      sales.length ? sales.slice(0, 20).map(function (x) {
+        return h('a', { class: 'sale', href: x.url || null }, thumb(x.pic, x.count, 48),
+          h('div', { style: 'display:flex;flex-direction:column;gap:2px;min-width:0' }, h('span', { style: 'font-weight:600', text: x.title }),
+            h('span', { class: 'small muted' }, site(x.site), ' ', when(x.at) + (x.total ? ' · ' + money(x.total) : '') + (x.count > 1 ? ' · ' + x.count + ' items' : '') + (x.live ? ' · just now' : ''))));
+      }) : h('p', { class: 'empty', text: 'No sales in the last day.' }));
     var issues = (d.issues || []).length ? h('section', { class: 'panel', id: 'issues' }, h('h2', { text: 'Problems' }), d.issues.map(function (x) { return h('div', { class: 'small red', text: x }); })) : null;
 
     app.replaceChildren(h('div', { class: 'wrap' }, head, needs, kpis, h('div', { class: 'row' }, pack, ship, inbox), week, h('div', { class: 'row' }, interest, ticker), issues));
@@ -251,7 +265,12 @@ body.wall{font-size:16px}body.wall .wrap{max-width:none}
     if (live || !data || !data.ntfy || !window.EventSource) return;
     live = new EventSource('https://ntfy.sh/' + data.ntfy + '/sse');
     live.onmessage = function (ev) {
-      try { var j = JSON.parse(ev.data); if (!j.title || /dashboard link/i.test(j.title)) return; data.ticker = [{ at: j.time, title: j.title }].concat(data.ticker || []).slice(0, 15); render(); toast(j.title); } catch (e) {}
+      try {
+        var j = JSON.parse(ev.data); if (!j.title || /dashboard link/i.test(j.title)) return;
+        var m = j.title.match(/^Sold on (eBay|Vinted)[^:]*:\s*(.+)$/i);
+        if (m) data.liveSales = [{ live: true, at: j.time, site: m[1].toLowerCase(), title: m[2], count: 1, pic: '' }].concat(data.liveSales || []).slice(0, 10);
+        render(); toast(j.title);
+      } catch (e) {}
     };
   }
 

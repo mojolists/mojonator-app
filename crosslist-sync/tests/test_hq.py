@@ -72,6 +72,7 @@ class FakeEbay:
     def call(self, name, inner):
         calls.append(name)
         if name == 'GetOrders': return BOUGHT if '<OrderRole>Buyer' in inner else SOLD
+        if name == 'GetItem': return '<GetItemResponse><Item><PictureDetails><GalleryURL>https://i.ebayimg.com/images/g/q/s-l140.jpg</GalleryURL></PictureDetails></Item></GetItemResponse>'
         return {'GetMyMessages': MSGS, 'GetBestOffers': OFFERS, 'GetMyeBaySelling': ACTIVE}[name]
 
 published = []
@@ -142,6 +143,12 @@ assert titles[0] == 'Your Garage HQ dashboard link' and sent[0][2].startswith(H.
 hz = [s for s in sent if 'Horror DVD bundle' in s[0]]
 assert len(hz) == 1 and hz[0][3] is True and ' left to report' in hz[0][0], hz   # 8 h left -> the 24 h stage, high priority
 assert any('11 cassette lot' in s[0] for s in sent)
+rs = d['recentSales']
+assert [r['site'] for r in rs] == ['vinted', 'ebay'] or set(r['site'] for r in rs) == {'ebay', 'vinted'}, rs
+er = [r for r in rs if r['site'] == 'ebay'][0]; vr = [r for r in rs if r['site'] == 'vinted'][0]
+assert er['pic'].endswith('s-l140.jpg') and er['count'] == 1 and vr['pic'].startswith('https://images1.vinted.net') and vr['count'] == 1, rs
+assert all(p.get('pic') for p in d['pack']), d['pack']
+assert d['outgoing'][0]['pic'], d['outgoing']
 print('first pass ok:', len(sent), 'alerts')
 
 # a second pass soon after sends nothing new; "Got it" silences a window
