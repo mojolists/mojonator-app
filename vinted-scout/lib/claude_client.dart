@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'models.dart';
 import 'net.dart';
@@ -17,22 +19,45 @@ class ClaudeClient {
   final String model;
   ClaudeClient(this.session, {required this.apiKey, required this.model});
 
+  /// Posts to the Claude API, retrying twice when the connection drops
+  /// (Android aborts sockets when the phone sleeps or switches networks:
+  /// "Software caused connection abort") or the API is briefly overloaded.
+  Future<HttpResult> _post(Map<String, dynamic> body) async {
+    const waits = [Duration(seconds: 3), Duration(seconds: 10)];
+    for (var attempt = 0;; attempt++) {
+      try {
+        final r = await session.postJson(
+          Uri.parse('https://api.anthropic.com/v1/messages'),
+          body,
+          headers: {
+            'x-api-key': apiKey,
+            'anthropic-version': '2023-06-01',
+          },
+        );
+        final busy = r.status == 429 || r.status == 529 || r.status >= 500;
+        if (!busy || attempt >= waits.length) return r;
+      } on SocketException {
+        if (attempt >= waits.length) rethrow;
+      } on HttpException {
+        if (attempt >= waits.length) rethrow;
+      } on HandshakeException {
+        if (attempt >= waits.length) rethrow;
+      } on TimeoutException {
+        if (attempt >= waits.length) rethrow;
+      }
+      await Future<void>.delayed(waits[attempt]);
+    }
+  }
+
   Future<String> _ask(String system, String user, {int maxTokens = 4000}) async {
-    final r = await session.postJson(
-      Uri.parse('https://api.anthropic.com/v1/messages'),
-      {
-        'model': model,
-        'max_tokens': maxTokens,
-        'system': system,
-        'messages': [
-          {'role': 'user', 'content': user}
-        ],
-      },
-      headers: {
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
-      },
-    );
+    final r = await _post({
+      'model': model,
+      'max_tokens': maxTokens,
+      'system': system,
+      'messages': [
+        {'role': 'user', 'content': user}
+      ],
+    });
     if (!r.ok) {
       String detail = r.body;
       try {
@@ -60,8 +85,7 @@ class ClaudeClient {
   /// One image (JPEG/PNG bytes) plus a text prompt.
   Future<String> askWithImage(String system, String user, List<int> imageBytes,
       {String mediaType = 'image/jpeg', int maxTokens = 8000}) async {
-    final r = await session.postJson(
-      Uri.parse('https://api.anthropic.com/v1/messages'),
+    final r = await _post(
       {
         'model': model,
         'max_tokens': maxTokens,
@@ -82,10 +106,6 @@ class ClaudeClient {
             ],
           }
         ],
-      },
-      headers: {
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
       },
     );
     if (!r.ok) {
@@ -150,6 +170,23 @@ Return ONLY compact JSON: {"candidates":[{"id":<vinted id>,"why":"<under 12 word
     required double sellsFor,
     required String extraRules,
   }) async {
+    // Hundreds of listings in one call makes a long request that a phone
+    // can drop; ask in batches and merge the picks.
+    const batch = 150;
+    if (listings.length > batch) {
+      final out = <Map<String, dynamic>>[];
+      for (var i = 0; i < listings.length; i += batch) {
+        final part = listings.sublist(
+            i, i + batch > listings.length ? listings.length : i + batch);
+        out.addAll(await pickDollarCandidates(
+          listings: part,
+          maxCandidates: maxCandidates,
+          sellsFor: sellsFor,
+          extraRules: extraRules,
+        ));
+      }
+      return out;
+    }
     final lines = listings.map((l) => l.compactLine).join('\n');
     final user = '''
 Bar: same-edition copies usually sell on eBay for at least \$${sellsFor.toStringAsFixed(2)} item price (before shipping).
