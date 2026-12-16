@@ -184,6 +184,67 @@ assert lw4['start'] > now and [i for i in d4['incoming'] if i['title'].startswit
 new = sent[n:]; assert len(new) == 1 and new[0][0].startswith('Vinted lost-package window'), new
 print('lost-package window ok:', new[0][0])
 
+# ---- 0.4.5: Vinted To pack / Outgoing from Doug's emails (wording copied from his real Dec 11-15 emails)
+VIN = 'Vinted <no-reply@vinted.com>'
+LAB = 'Labyrinth DVD 1986 David Bowie Jennifer Connelly Jim Henson Fantasy Goblin King - A4'
+ASIA = "Asia 2 Cassette Lot Alpha + Astra 1983 1985 Geffen Don't Cry Go Prog Rock 80s - A3"
+JEFF = 'Jefferson Starship Spitfire Cassette 1976 Grunt With Your Love St Charles Rock - A3'
+PETS = 'The Secret Life of Pets Blu-ray DVD 2016 Illumination Universal Animated - GBC'
+NES = 'The NeverEnding Story II The Next Chapter Blu-ray Warner Bros 1990 Fantasy - GBA'
+SHAN = 'Shanice Inner Child Cassette 1991 Motown I Love Your Smile Silent Prayer R&B 90s - A3'
+TEX = 'Texas Austin 10 CD Lot Gary Clark Jr Black Joe Lewis - GBB'
+def label(titles, tx, trk, ago):
+    return dict(H.classify_mail(mail('%s shipping label – use by 12/21/2026 02:00 AM' % ', '.join(titles),
+        '<p>Hello mojolists, Your shipping label is attached to this message. Shipping information Item: %s Package size: Under 1000.0 g '
+        'Tracking code: %s Shipping deadline: 12/21/2026 02:00 AM Transaction ID: %s Team Vinted</p>' % (' '.join(titles), trk, tx), frm=VIN, mid='<l%s@t>' % tx)), at=int(now - ago))
+def update(title, body, ago, n):
+    return dict(H.classify_mail(mail('Order update for ' + title, '<p>Hi, %s Go to conversation</p>' % body, frm=VIN, mid='<u%d@t>' % n)), at=int(now - ago))
+sale_shan = dict(H.classify_mail(mail('You sold an item on Vinted', '<p>Hello mojolists, kiromi27 has bought %s $3.50 We will transfer the buyer\'s payment to your Vinted Wallet once the order is completed.</p>%s'
+                                      % (SHAN.replace('&', '&amp;'), img(SHAN.replace('&', '&amp;'))), frm=VIN, mid='<s1@t>')), at=int(now - 3 * 3600))
+lab_sale = dict(H.classify_mail(mail('You sold an item on Vinted', '<p>Hello mojolists, luckylizfindz has bought %s $4.00 We will transfer</p>' % LAB, frm=VIN, mid='<s2@t>')), at=int(now - 4 * 86400))
+assert sale_shan['kind'] == 'sale' and sale_shan['titles'][0] == SHAN and sale_shan['price'] == '3.50', sale_shan
+l_lot = label([ASIA, JEFF], '25200419877', '9434636208000361368914', 2 * 86400)
+assert l_lot['kind'] == 'vlabel' and l_lot['titles'] == [ASIA, JEFF] and l_lot['tx'] == '25200419877' and l_lot['tracking'] == '9434636208000361368914', l_lot
+shipped_lab = update(LAB, 'Your package is on its way to the buyer! Estimated delivery is Dec 17 - Dec 22 for %s.' % LAB, 30 * 3600, 1)
+assert shipped_lab['kind'] == 'vshipped' and shipped_lab['titles'] == [LAB], shipped_lab
+bought_risky = update('Risky Business DVD', 'Your order is on its way! Estimated delivery is Dec 18 - Dec 22.', 8 * 3600, 9)
+assert bought_risky['kind'] != 'vshipped', bought_risky   # Doug's own purchase, not a sale
+recvd = update('Into the Night DVD 1985 Jeff Goldblum - GBA', 'crystal6554 has received their order.', 5 * 86400, 7)
+assert recvd['kind'] == 'vreceived', recvd
+done = dict(H.classify_mail(mail('This order is completed', '<p>mojolists, your sale is complete. Your sale of %s is complete.</p>' % TEX, frm=VIN, mid='<c1@t>')), at=int(now - 3 * 86400))
+assert done['kind'] == 'vcompleted' and done['titles'] == [TEX], done
+assert H.split_titles(ASIA + ', ' + JEFF) == [ASIA, JEFF] and H.split_titles('A, B') == ['A', 'B']
+assert H.split_titles('Live, Loud and Free Cassette - A3, Queen CD - GBC') == ['Live, Loud and Free Cassette - A3', 'Queen CD - GBC']
+
+mails[:] = [lab_sale, label([LAB], '25172440683', '9400136208000401289313', 2 * 86400 + 600), shipped_lab,
+            l_lot, update(ASIA, 'Your package is on its way to the buyer! Estimated delivery is Dec 17 - Dec 22.', 30 * 3600, 2),
+            label([PETS, NES], '25196004909', '9434636208000361360000', 2 * 86400 + 300),
+            update(PETS, 'Your package is on its way to the buyer! Estimated delivery is Dec 17 - Dec 22.', 30 * 3600, 3),
+            sale_shan, label([SHAN], '25300000001', '9400100000000000000001', 2 * 3600),
+            label([TEX], '25034392312', '9400100000000000000002', 5 * 86400), done, bought_risky]
+# The helper's orders froze on Dec 15 (Vinted's inbox address went away): it still thinks these are unsent
+items = X.load_json(X.CACHE_FILE, {})['items']
+items += [{'id': 'v-lab', 'title': LAB, 'status': 'sold', 'vintedId': '11170072321', 'location': 'A4'},
+          {'id': 'v-asia', 'title': ASIA, 'status': 'sold', 'vintedId': '501', 'location': 'A3'},
+          {'id': 'v-jeff', 'title': JEFF, 'status': 'sold', 'vintedId': '502', 'location': 'A3'},
+          {'id': 'v-shan', 'title': SHAN, 'status': 'sold', 'vintedId': '503', 'location': 'A3'}]
+X.save_json(X.CACHE_FILE, {'items': items})
+frozen = lambda tx, ids, title, ago: {'txId': tx, 'itemIds': ids, 'side': 'seller', 'sale': True, 'statusCode': 230, 'status': 'paid', 'price': '4.00',
+                                      'date': time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(now - ago)), 'title': title}
+X.save_json(X.ORDERS_FILE, {'orders': [frozen('25172440683', ['11170072321'], LAB, 4 * 86400),
+                                       frozen('25200419877', ['501', '502'], '2 items', 4 * 86400),
+                                       frozen('25196004909', ['601', '602'], '2 items', 4 * 86400)]})
+svc.hq.st['tick_at'] = 0; svc.hq.tick()
+d5 = json.loads(H.unseal(key, json.loads(__import__('base64').b64decode(published[-1]))))
+vp = [(p['title'], p['loc']) for p in d5['pack'] if p['site'] == 'vinted']
+assert vp == [(SHAN, 'A3')], vp   # Labyrinth, both lots and the completed Texas lot are gone; Shanice is labelled, not shipped
+vo = {o['title']: o for o in d5['outgoing'] if o['site'] == 'vinted'}
+assert set(vo) == {t[:120] for t in (LAB, ASIA + ' + ' + JEFF, PETS + ' + ' + NES, TEX)}, list(vo)
+assert vo[LAB]['tracking'] == '9400136208000401289313' and vo[LAB]['url'].endswith('9400136208000401289313') and abs(vo[LAB]['shipped'] - (now - 30 * 3600)) < 5, vo[LAB]
+assert vo[(ASIA + ' + ' + JEFF)[:120]]['count'] == 2 and vo[TEX]['delivered'] is True, vo
+assert not any('Risky' in o['title'] for o in d5['outgoing']), d5['outgoing']
+print('Vinted To pack / Outgoing from emails ok')
+
 os.makedirs(out_dir, exist_ok=True)
 open(os.path.join(out_dir, 'hq.enc'), 'w').write(__import__('base64').b64decode(published[0]).decode())
 open(os.path.join(out_dir, 'key.txt'), 'w').write(svc.hq.st['key'])

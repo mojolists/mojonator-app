@@ -5,7 +5,9 @@ Every cycle (about 10 minutes) it gathers, read-only:
          Doug's own purchases (OrderRole Buyer), buyer messages (headers), open Best Offers; hourly the active listings
          (watch counts, photos) and, if the eBay sign-in allows it, listing views (Analytics API).
   Gmail  (the mojolists.recycled inbox, IMAP, read-only): Vinted pickup-ready / "should have arrived" / delivered emails ->
-         the 2-day report windows on Doug's Vinted purchases.
+         the 2-day report windows on Doug's Vinted purchases; and (0.4.5) his Vinted SALES - sale, shipping-label,
+         "on its way to the buyer" and completed emails -> Vinted To pack / Outgoing, so those panels no longer depend on
+         Vinted's inbox (its old address started answering 404 on 2026-12-15).
   Vinted (from the browser helper in the always-open Vinted tab, hourly in the daytime): inbox, purchases, offers,
          notifications, favorites and views.
   Mojonator (data.json, already cached by the program): locations and original listed dates.
@@ -182,7 +184,9 @@ def classify_mail(raw):
     if not shop:
         m = re.search(r"(?:pick(?:ed)? ?up (?:at|from)|Vinted Go (?:Shop|shop|location|point)\s*[:-])\s*([A-Z][A-Za-z0-9&' -]{2,40}?)(?=[.,!\n]|$| is | has )", s)
         if m: shop = m.group(1).strip()
-    offer = None
+    offer, extra = None, {}
+    ml = re.match(r'\s*(.+?)\s+shipping label\b', subject, re.I) if re.search(r'Transaction ID', text) else None
+    mu = re.match(r'\s*Order update for (.+?)\s*$', subject, re.I)
     mo = re.match(r'\s*New offer for (.+?)\s*$', subject, re.I)
     mr = re.search(r'refund for ["\u201c](.+?)["\u201d]', subject, re.I) or re.search(r'return (?:for|of) ["\u201c](.+?)["\u201d]', subject, re.I)
     if mo:  # 0.4.2: someone offered on one of Doug's Vinted listings
@@ -190,13 +194,92 @@ def classify_mail(raw):
         am = re.search(r'\$\s?(\d+(?:\.\d{2})?)', text); offer = am.group(1) if am else None
     elif mr:  # 0.4.2: a refund/return closes that order's report window
         kind = 'refund'; titles = [mr.group(1).strip()] + titles
-    elif re.search(r'sold an item', subject, re.I): kind = 'sale'
+    elif re.search(r'sold an item', subject, re.I):
+        kind = 'sale'
+        mb = re.search(r'has bought\.?\s+(.+?)\.?\s+\$\s?(\d+(?:\.\d{2})?)', text)
+        if mb: titles = [mb.group(1).strip()] + [t for t in titles if t != mb.group(1).strip()]; extra['price'] = mb.group(2)
+    elif ml:  # 0.4.5: Doug's shipping label for a Vinted sale - lists EVERY item of the order, plus its transaction id
+        kind = 'vlabel'; titles = split_titles(ml.group(1))
+        mt = re.search(r'Transaction ID:?\s*(\d{6,})', text); mk = re.search(r'Tracking code:?\s*([A-Z0-9]{8,})', text)
+        extra.update({'tx': mt.group(1) if mt else '', 'tracking': mk.group(1) if mk else ''})
+    elif mu and re.search(r'on (?:its|the) way to the buyer', text, re.I):  # 0.4.5: the buyer's package was scanned
+        kind = 'vshipped'; titles = [mu.group(1).strip()]
+    elif mu and re.search(r'has received their order', text, re.I):
+        kind = 'vreceived'; titles = [mu.group(1).strip()]
+    elif re.search(r'order is completed', subject, re.I) and re.search(r'your sale of (.+?) is complete', text, re.I):
+        kind = 'vcompleted'; titles = [re.search(r'your sale of (.+?) is complete', text, re.I).group(1).strip()]
     elif SELLER_SIDE_RE.search(s): kind = 'seller'
     elif PICKUP_RE.search(s): kind = 'pickup'
     elif NOTICE_RE.search(s): kind = 'notice'
     elif re.search(r'\bdelivered\b', s, re.I): kind = 'delivered'
     else: kind = 'other'
-    return {'id': mid, 'at': at, 'subject': subject[:140], 'kind': kind, 'titles': titles[:6], 'shop': shop, 'text': text[:240], 'offer': offer}
+    return dict({'id': mid, 'at': at, 'subject': subject[:140], 'kind': kind, 'titles': titles[:12], 'shop': shop, 'text': text[:240], 'offer': offer}, **extra)
+
+
+def split_titles(s):
+    """'A - A3, B - GBC' -> ['A - A3', 'B - GBC'].  Doug's titles end in a location code, so split only after one;
+    with no codes, split on ', '."""
+    pieces = [p.strip() for p in (s or '').split(', ') if p.strip()]
+    if not any(LOC_END_RE.search(p) for p in pieces): return pieces
+    out, cur = [], ''
+    for p in pieces:
+        cur = (cur + ', ' + p) if cur else p
+        if LOC_END_RE.search(cur): out.append(cur); cur = ''
+    if cur: out.append(cur)
+    return out
+
+
+LOC_END_RE = re.compile(r'\s-\s[A-Z0-9][A-Za-z0-9]*(?: [A-Za-z0-9]+){0,2}$')
+
+
+def vinted_email_orders(mails):
+    """0.4.5 (Doug 2026-12-16): Doug's Vinted SALES as his email shows them, so To pack / Outgoing don't depend on
+    Vinted's inbox (its old address stopped answering on 2026-12-15).
+      "You sold an item on Vinted"   -> sold (Vinted skips this email for many sales, so it is never the only source)
+      "<titles> shipping label"      -> every item of the order + its transaction id and tracking code
+      "Order update for <title>" ... "on its way to the buyer"  -> shipped (names only the FIRST item of a bundle)
+      "... has received their order" / "This order is completed" -> done
+    -> [{'key','tx','titles','sold','label','shipped','done','price','tracking'}] (times are unix seconds, 0 = not seen)"""
+    orders = []
+
+    def find(title, want=lambda o: True):
+        n = norm_title(title)
+        if not n: return None
+        for o in sorted(orders, key=lambda o: -(o['label'] or o['sold'] or o['shipped'] or 0)):
+            if want(o) and any(norm_title(t) == n for t in o['titles']): return o
+        return None
+
+    def new(key, titles):
+        o = {'key': key, 'tx': '', 'titles': list(titles), 'sold': 0, 'label': 0, 'shipped': 0, 'done': 0, 'price': '', 'tracking': ''}
+        orders.append(o); return o
+
+    for m in sorted(mails, key=lambda m: m.get('at') or 0):
+        k, at, ts = m.get('kind'), m.get('at') or 0, [t for t in (m.get('titles') or []) if t]
+        if not ts: continue
+        if k == 'sale':
+            o = find(ts[0], lambda o: not o['sold'] and not o['shipped']) or new('sale:' + m['id'], ts[:1])
+            o['sold'] = at; o['price'] = m.get('price') or o['price']
+        elif k == 'vlabel':
+            tx = m.get('tx') or ''
+            o = next((o for o in orders if tx and o['tx'] == tx), None)
+            if o is None:  # the label for an order whose sale email already came in
+                o = next((o for t in ts for o in [find(t, lambda o: not o['tx'] and not o['shipped'])] if o), None) or new('tx:' + (tx or m['id']), ts)
+            o['tx'] = tx or o['tx']; o['key'] = 'tx:' + o['tx'] if o['tx'] else o['key']
+            o['titles'] = ts if len(ts) >= len(o['titles']) else o['titles']
+            o['label'] = o['label'] or at; o['tracking'] = m.get('tracking') or o['tracking']
+        elif k == 'vshipped':
+            o = find(ts[0], lambda o: not o['shipped']) or new('ship:' + m['id'], ts[:1])
+            o['shipped'] = at
+        elif k in ('vreceived', 'vcompleted'):
+            o = find(ts[0], lambda o: not o['done'])
+            if o: o['done'] = at; o['shipped'] = o['shipped'] or at
+    return orders
+
+
+def norm_title(t):
+    """For matching one email's title to another's: no location code, no punctuation, lower case."""
+    t = LOC_END_RE.sub('', (t or '').strip())
+    return re.sub(r'[^a-z0-9]+', ' ', html.unescape(t).lower()).strip()
 
 
 # ---------------------------------------------------------------- the builder
@@ -370,8 +453,8 @@ class HQ:
         g = self.svc.cfg.get('gmail') or {}
         if not g.get('app_password'): raise RuntimeError('no Gmail app password in config.json')
         cut = self.c.now() - 10 * 86400
-        if self.cache.get('mail_cv') != 3:  # classifier changed: read every email again
-            self.cache['mails'] = []; self.cache['mail_uids'] = {}; self.cache['mail_cv'] = 3
+        if self.cache.get('mail_cv') != 4:  # classifier changed (0.4.5): read every email again
+            self.cache['mails'] = []; self.cache['mail_uids'] = {}; self.cache['mail_cv'] = 4
         kept = {m['id']: m for m in self.cache.get('mails', []) if m.get('id') and (m.get('at') or 0) > cut}
         M = imaplib.IMAP4_SSL('imap.gmail.com', 993, ssl_context=ssl.create_default_context(), timeout=60)
         try:
@@ -384,7 +467,8 @@ class HQ:
                 if not m: continue
                 if '\\All' in s: boxes['all'] = m.group(1)
                 if '\\Trash' in s: boxes['trash'] = m.group(1)
-            q = '(from:vinted.com OR "Vinted Go") newer_than:10d -subject:sold'
+            # 0.4.5: sale emails included (they feed To pack); favorites notices skipped - they are most of Vinted's mail
+            q = '(from:vinted.com OR "Vinted Go") newer_than:10d -"added your item to their favorites"'
             for which in ('all', 'trash'):
                 box = boxes.get(which) or ('INBOX' if which == 'all' else None)
                 if not box: continue
@@ -393,7 +477,7 @@ class HQ:
                 typ, d = M.uid('SEARCH', None, 'X-GM-RAW', '"%s"' % q.replace('"', '\\"'))
                 if typ != 'OK': continue
                 seen_uids = self.cache.setdefault('mail_uids', {}).setdefault(which, {})
-                for uid in [u.decode() for u in (d[0] or b'').split()][-120:]:
+                for uid in [u.decode() for u in (d[0] or b'').split()][-400:]:
                     if uid in seen_uids and seen_uids[uid] in kept: continue
                     typ, dd = M.uid('FETCH', uid, '(BODY.PEEK[])')
                     if typ == 'OK' and dd and isinstance(dd[0], tuple):
@@ -441,9 +525,38 @@ class HQ:
         # sales today
         e_today = [o for o in sold if local_day(o['created']) == today]
         v_orders = [o for o in self.svc.vinted_orders() if o.get('side') == 'seller' and o.get('sale')]
+
+        # 0.4.5: Vinted sales as the emails show them, matched to the helper's orders (same transaction id, else same title)
+        e_orders = vinted_email_orders(mails)
+        v_titles = lambda o: [((by_vinted.get(str(i)) or {}).get('title') or (ward.get(str(i)) or {}).get('title') or '') for i in (o.get('itemIds') or [])] or [o.get('title') or '']
+        def email_twin(o):
+            tx = str(o.get('txId') or '')
+            hit = next((e for e in e_orders if tx and e['tx'] == tx), None)
+            if hit: return hit
+            ns = {norm_title(t) for t in v_titles(o) if t}
+            return next((e for e in e_orders if ns & {norm_title(t) for t in e['titles']}), None)
+        twins, used = {}, set()
+        for o in v_orders:
+            e = email_twin(o)
+            if e: twins[id(o)] = e; used.add(e['key'])
+        e_only = [e for e in e_orders if e['key'] not in used]
+        by_title = {}
+        for it in items:
+            n = norm_title(it.get('title'))
+            if n and (it.get('vintedId') or n not in by_title): by_title[n] = it
+        ward_title = {}
+        for w in ward.values():
+            n = norm_title(w.get('title'))
+            if n: ward_title.setdefault(n, w)
+        def e_loc(t):
+            rec = by_title.get(norm_title(t)); m = LOC_END_RE.search(t or '')
+            return loc(rec) or (m.group(0).replace(' - ', '', 1).strip() if m else '')
+
         v_today = [o for o in v_orders if local_day(_iso_ts(o.get('date'))) == today]
+        ve_today = [e for e in e_only if e['sold'] and local_day(e['sold']) == today]
         sales = {'ebay': {'count': len(e_today), 'total': round(sum(o['total'] for o in e_today), 2)},
-                 'vinted': {'count': len(v_today), 'total': round(sum(float(o.get('price') or 0) for o in v_today), 2)}}
+                 'vinted': {'count': len(v_today) + len(ve_today),
+                            'total': round(sum(float(o.get('price') or 0) for o in v_today) + sum(float(e['price'] or 0) for e in ve_today), 2)}}
 
         budget = [12]
         epic = lambda iid: self.ebay_pic(iid, budget)
@@ -475,10 +588,18 @@ class HQ:
                                  'buyer': o['buyer'], 'url': 'https://www.ebay.com/sh/ord/details?orderid=' + o['id']})
         for o in v_orders:
             if o.get('status') != 'paid': continue
+            e = twins.get(id(o))
+            if e and (e['shipped'] or e['done']): continue        # 0.4.5: the email says it is on its way
+            if now - _iso_ts(o.get('date')) > 10 * 86400: continue   # Vinted cancels an order not sent in time
             for vid in o.get('itemIds') or []:
                 rec = by_vinted.get(str(vid)); w = ward.get(str(vid)) or {}
                 pack.append({'site': 'vinted', 'title': (rec or {}).get('title') or w.get('title') or o.get('title') or '', 'qty': 1, 'loc': loc(rec), 'pic': w.get('photo') or '',
                              'at': _iso_ts(o.get('date')), 'url': 'https://www.vinted.com/inbox'})
+        for e in e_only:  # 0.4.5: sold or labelled per the emails, not seen by the helper, not shipped yet
+            if e['shipped'] or e['done'] or not (e['sold'] or e['label']): continue
+            for t in e['titles']:
+                pack.append({'site': 'vinted', 'title': t, 'qty': 1, 'loc': e_loc(t), 'pic': (ward_title.get(norm_title(t)) or {}).get('photo') or '',
+                             'at': e['sold'] or e['label'], 'url': 'https://www.vinted.com/inbox'})
         pack.sort(key=lambda p: (p['loc'] or '~', p['title'].lower()))
 
         # outgoing
@@ -488,8 +609,14 @@ class HQ:
                 out.append({'site': 'ebay', 'title': ' + '.join(l['title'] for l in o['lines'])[:120], 'who': o['buyer'], 'shipped': o['shipped'],
                             'pic': epic(o['lines'][0]['itemId']) if o['lines'] else '', 'count': sum(l['qty'] for l in o['lines']),
                             'carrier': o['carrier'], 'tracking': o['tracking'], 'url': track_url(o['carrier'], o['tracking'])})
+        for e in e_orders:  # 0.4.5: shipped per the emails, with the real ship time (the email's) and the label's tracking code
+            if not e['shipped'] or now - e['shipped'] > 10 * 86400: continue
+            tr = e['tracking']; carrier = 'SpeedX' if tr.startswith('SPX') else ('USPS' if tr else '')
+            out.append({'site': 'vinted', 'title': ' + '.join(e['titles'])[:120], 'who': '', 'shipped': e['shipped'], 'carrier': carrier, 'tracking': tr,
+                        'url': track_url(carrier, tr) if carrier == 'USPS' else 'https://www.vinted.com/inbox', 'delivered': bool(e['done']),
+                        'pic': (ward_title.get(norm_title(e['titles'][0])) or {}).get('photo') or '', 'count': len(e['titles'])})
         for o in v_orders:
-            if o.get('status') == 'shipped':
+            if o.get('status') == 'shipped' and not (twins.get(id(o)) or {}).get('shipped'):
                 ids = [str(i) for i in (o.get('itemIds') or [])]
                 out.append({'site': 'vinted', 'title': o.get('title') or '', 'who': '', 'shipped': _iso_ts(o.get('date')), 'carrier': '', 'tracking': '', 'url': 'https://www.vinted.com/inbox',
                             'pic': vpic(ids[0]) if ids else '', 'count': max(1, len(ids))})
