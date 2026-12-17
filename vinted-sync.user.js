@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Mojonator Vinted Sync
 // @namespace    https://mojolists.com/mojonator-app/
-// @version      1.0.9
+// @version      1.1.0
 // @description  Reads your Vinted listings and sold orders and writes them into Mojonator's data.json (mojolists/mojonator) — Vinted channel.
 // @author       Mojolists
 // @match        https://www.vinted.com/*
@@ -16,7 +16,7 @@
 // @updateURL    https://mojolists.com/mojonator-app/vinted-sync.user.js
 // ==/UserScript==
 /* MOJO_VINTED_SYNC_V1
-   - Runs on vinted.com while you are signed in. Every 30 minutes (and on the ⟳ button) it reads
+   - 1.1.0: runs ONLY when you press ⟳ or "Sync now" (no timer). It reads
      your profile listings (/api/v2/wardrobe/<id>/items) and sold orders (Vinted's messages - /api/v2/my_orders is gone since Nov 2026), merges
      them into data.json with vinted-merge.js, and saves with the GitHub token you pasted once.
    - Listing-runner records (localStorage __mojo_vinted_log, and the older __vrun "done" list) give
@@ -138,14 +138,6 @@
     }).then(function () { busy = false; });
   }
 
-  // first run on load if due; then check every minute (due time, or new listing-runner records)
-  setTimeout(function () {
-    var due = Date.now() - GM_getValue('lastRun', 0) > EVERY_MIN * 60000;
-    if (due) run(false);
-  }, 4000);
-  setInterval(function () {
-    var due = Date.now() - GM_getValue('lastRun', 0) > EVERY_MIN * 60000;
-    var newRunner = runnerLog().length !== GM_getValue('runnerSeen', -1);
-    if (due || newRunner) run(false);
-  }, 60000);
+  // 1.1.0 (Doug 2026-12-17): NO automatic runs any more - only "Sync now" in the Tampermonkey menu or the button.
+  // The Crosslist Sync helper reads the closet when a sale, label, hide or relist happens, and sends listing-run pairs without a Vinted read.
 })();

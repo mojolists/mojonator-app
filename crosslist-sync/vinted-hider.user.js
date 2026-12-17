@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Mojo Crosslist - Vinted hider
 // @namespace    https://mojolists.com/
-// @version      0.4.1
-// @description  Reads (only reads) the Vinted inbox, purchases, offers and notifications hourly for the Garage HQ dashboard. Hides a Vinted listing when the Crosslist Sync program on this PC says its twin sold on eBay, puts a spare copy back up on Vinted after a Vinted sale, and keeps Mojonator's Vinted links and cross-listed marks up to date.
+// @version      0.5.0
+// @description  Nothing on a clock: touches Vinted only when something happened. Hides a Vinted listing when the Crosslist Sync program on this PC says its twin sold on eBay, puts a spare copy back up on Vinted after a Vinted sale, and reads the closet once (a few random minutes later) when the program asks after a sale, a shipping label, a hide, a relist or a new listing run.
 // @match        https://www.vinted.com/*
 // @grant        GM_xmlhttpRequest
 // @connect      127.0.0.1
@@ -17,7 +17,16 @@
    (PUT /api/v2/items/{id}/is_hidden), checks the listing really is hidden, and reports back.
    In watch-only mode the program hands it nothing, so it only checks in.
    One tab does the work at a time (a lock in localStorage), and it stops on any Vinted check page.
-   0.3.0: the same tab also keeps Mojonator's Vinted links and cross-listed marks current - see mojoSync() below. */
+   0.3.0: the same tab also keeps Mojonator's Vinted links and cross-listed marks current - see mojoSync() below.
+   0.5.0 (Doug 2026-12-17: "convert everything to using email reads"): NO Vinted request runs on a clock any more.
+     - the hourly dashboard read of the inbox, conversations and notifications is gone (the dashboard reads Doug's Vinted emails)
+     - the 15-minute closet + inbox read is gone: the closet is read once, 2-9 random minutes after the program asks
+       (want_sync: a Vinted sale or shipping-label email, a hide, a relist, or a listing run's new pairs on the main PC)
+     - Vinted's inbox and conversations are never requested
+     - a listing run's pairs go to Mojonator straight from this browser's run records, with no Vinted read at all
+     - the tab no longer reloads itself every ~30 minutes; only when it cannot reach the program, at most once an hour,
+       or before Vinted work if the page is more than 6 hours old
+   The 3-minute check-in only talks to the program on this PC (127.0.0.1), never to Vinted. */
 (function () {
   'use strict';
   if (window.top !== window.self) return;
@@ -138,20 +147,26 @@
     return out;
   }
   /* 0.2.1: a tab left open for a long time can stop talking to the program (the page goes stale, or Chrome or
-     Tampermonkey updates under it) and only a refresh fixed it. So the tab now refreshes itself: every ~30 minutes,
-     or sooner if it cannot reach the program twice in a row. Never while a hide is running, never while Doug is
-     using the tab (mouse/keys in the last 10 minutes on a visible tab), never on a listing form. */
-  var loaded = Date.now(), lastInput = 0, busy = false, misses = 0, holder = false, RELOAD_EVERY = (28 + Math.random() * 6) * 60 * 1000;
+     Tampermonkey updates under it) and only a refresh fixed it.  0.5.0: no refresh on a clock any more - only when the
+     program could not be reached twice in a row (at most once an hour), or right before Vinted work when the page is more
+     than 6 hours old.  Never while a job is running, never while Doug is using the tab, never on a listing form. */
+  var loaded = Date.now(), lastInput = 0, busy = false, misses = 0, holder = false, RKEYR = '__mojo_last_reload';
   ['mousedown', 'keydown', 'wheel', 'touchstart'].forEach(function (ev) { window.addEventListener(ev, function () { lastInput = Date.now(); }, { passive: true, capture: true }); });
-  async function maybeReload() {
-    if (busy || !holder) return; // only the one tab doing the work refreshes itself
-    var age = Date.now() - loaded;
-    if (!(age > RELOAD_EVERY || (misses >= 2 && age > 12 * 60 * 1000))) return;
-    if (/\/items\/(new|\d+\/edit)|\/inbox|\/checkout/.test(location.pathname)) return;
-    if (!document.hidden && Date.now() - lastInput < 10 * 60 * 1000) return;
-    try { var r = await fetch('/api/v2/wardrobe/' + MEMBER + '/items?page=1&per_page=1', { headers: { accept: 'application/json' } }); if (r.status >= 500) return; }
-    catch (e) { return; } // Vinted or the internet is down right now: a refresh would land on an error page, so wait
-    location.reload();
+  function canReload() {
+    if (busy || !holder || navigator.onLine === false) return false;
+    if (/\/items\/(new|\d+\/edit)|\/inbox|\/checkout/.test(location.pathname)) return false;
+    if (!document.hidden && Date.now() - lastInput < 10 * 60 * 1000) return false;
+    return true;
+  }
+  function doReload() { lset(RKEYR, Date.now()); location.reload(); }
+  function maybeReload() {
+    if (!(misses >= 2 && Date.now() - loaded > 12 * 60 * 1000)) return;
+    if (Date.now() - (lget(RKEYR, 0) || 0) < 60 * 60 * 1000 || !canReload()) return;
+    doReload();
+  }
+  function staleBeforeWork() { // true = the page was reloaded instead; the work runs on a later check-in
+    if (Date.now() - loaded < 6 * 3600 * 1000 || !canReload()) return false;
+    doReload(); return true;
   }
   async function tick() {
     try { await tick2(); } finally { busy = false; maybeReload(); }
@@ -160,90 +175,23 @@
     holder = haveLock(); if (!holder) return;
     var q;
     try { q = await local('GET', '/queue'); misses = 0; } catch (e) { misses++; return; } // program not reachable
+    var list = (q && q.queue) || [], rl = (q && q.relist) || [];
+    if ((list.length || rl.length || dueNow(q)) && staleBeforeWork()) return;
     busy = true;
-    var list = (q && q.queue) || [];
     for (var i = 0; i < list.length; i++) {
       var it = list[i];
       try { var h = await hide(it.vintedId), st = h.st; await local('POST', '/done', { vintedId: it.vintedId, ok: st !== 'closed', acted: h.acted, detail: st === 'closed' ? 'already SOLD on Vinted' : st }); }
       catch (e) { try { await local('POST', '/done', { vintedId: it.vintedId, ok: false, detail: String(e.message || e) }); } catch (e2) {} break; } // stop on the first failure
       await sleep(20000 + Math.random() * 20000); // unhurried, like a person
     }
-    var rl = (q && q.relist) || []; // 0.3.8
-    for (var k = 0; k < rl.length; k++) {
+    for (var k = 0; k < rl.length; k++) { // 0.3.8
       var job = rl[k];
-      try { var res = await relist(job); await local('POST', '/relisted', { soldId: job.soldId, ok: true, newId: res.newId, title: res.title, photos: res.photos });
-            var xs = lget(XKEY, {}); xs.at = 0; lset(XKEY, xs); } // link the new pair in Mojonator on this tick
+      try { var res = await relist(job); await local('POST', '/relisted', { soldId: job.soldId, ok: true, newId: res.newId, title: res.title, photos: res.photos }); }
       catch (e) { try { await local('POST', '/relisted', { soldId: job.soldId, ok: false, final: !!e.final, detail: String(e.message || e) }); } catch (e2) {} if (e.stop) break; }
       await sleep(60000 + Math.random() * 120000); // 1-3 minutes between listings, like every Vinted run
     }
-    if (q && q.want_orders) { try { await quickOrders(); } catch (e) {} } // 0.3.4: a sale email just came in - read the whole order now
-    try { await mojoSync(); } catch (e) {} // 0.3.0
-    if (q && q.role === 'main' && verAtLeast(q.version, '0.4.0')) { try { await hqRead(); } catch (e) {} } // 0.4.0
-  }
-  /* ---- 0.4.0 (Doug 2026-12-10): Garage HQ dashboard. READ ONLY - it never likes, messages, offers, reprices or relists.
-     Once an hour, 8 AM - 10 PM, at a random minute, from this one tab on the main PC: the newest inbox conversations
-     (who, last line, unread), the order details of conversations that changed (Doug's purchases and their shipping status,
-     open offers on his listings) and the notification list. A Vinted check page or refusal (403/429) stops it for the day.
-     The program turns this into the dashboard; nothing here writes to Vinted. */
-  var HQKEY = '__mojo_hq', HQCONV = '__mojo_hq_conv2'; // conv2 (0.4.1): re-read once to pick up lost-package dates
-  function verAtLeast(v, want) { var a = String(v || '0').split('.').map(Number), b = want.split('.').map(Number); for (var i = 0; i < 3; i++) { if ((a[i] || 0) !== b[i]) return (a[i] || 0) > b[i]; } return true; }
-  /* 0.4.1 (Doug 2026-12-10): Vinted's lost-package window. In a late order's conversation Vinted writes e.g.
-     "No problem, your order should arrive soon. In case it doesn't, after Jan 01 you'll have 2 days to report a lost
-     package and receive a full refund." - the date is what Doug must not miss. Returned as written ("Jan 01"). */
-  function lostDate(cv) {
-    var s = JSON.stringify(cv || {}).replace(/\\u2019/g, "'");
-    var m = s.match(/after ([A-Z][a-z]{2,8}\.? \d{1,2})(?:,? (\d{4}))?[^"]{0,120}?2 days to report a lost (?:package|parcel|order)/i);
-    return m ? m[1].replace('.', '') + (m[2] ? ' ' + m[2] : '') : null;
-  }
-  function txInfo(cv) {
-    var t = cv && cv.transaction; if (!t) return null;
-    var code = Number(t.status) || 0, ship = Number(t.shipment_status) || 0;
-    return { side: t.current_user_side || '', txId: String(t.id || ''), title: String(t.item_title || '').slice(0, 120), offer: t.offer_price && t.offer_price.amount,
-      statusCode: code, ship: ship, status: code >= 500 ? 'canceled' : (code >= 450 ? 'completed' : (ship >= 300 ? 'shipped' : (code >= 200 ? 'paid' : 'offer'))),
-      at: cv.updated_at || '', lost: lostDate(cv) };
-  }
-  function refused(e) { return /\b(403|429)\b/.test(String(e && e.message || e)); }
-  async function hqRead() {
-    var st = lget(HQKEY, {}), d = new Date(), h = d.getHours();
-    if (h < 8 || h >= 22 || st.stopDay === d.toDateString() || Date.now() < (st.next || 0)) return;
-    if (/\/items\/(new|\d+\/edit)|\/checkout/.test(location.pathname)) return;
-    st.next = Date.now() + (50 + Math.random() * 20) * 60000; lset(HQKEY, st);
-    var out = { inbox: [], buys: [], offers: [], notes: [], notesOk: null, diag: { helper: HVER } }, stop = false;
-    try {
-      var j = await vget('/api/v2/inbox?page=1&per_page=30'), convs = j.conversations || [], cache = lget(HQCONV, {}), opened = 0;
-      if (convs[0]) out.diag.convKeys = Object.keys(convs[0]).slice(0, 40);
-      for (var i = 0; i < convs.length; i++) {
-        var c = convs[i], who = String((c.opposite_user || {}).login || '');
-        out.inbox.push({ id: c.id, unread: !!(c.unread || c.is_unread), text: String(c.description || (c.last_message && c.last_message.body) || '').slice(0, 160),
-          at: c.updated_at || '', who: who, title: String(c.item_title || c.title || '').slice(0, 100) });
-        var key = c.id + '@' + (c.updated_at || ''), info = cache[key];
-        if (info === undefined && opened < 12 && Date.now() - Date.parse(c.updated_at || 0) < 21 * 86400000) {
-          opened++;
-          try { info = txInfo((await vget('/api/v2/conversations/' + c.id)).conversation); }
-          catch (e) { if (refused(e)) { stop = true; break; } info = null; }
-          cache[key] = info || false;
-          await sleep(1500 + Math.random() * 1500);
-        }
-        if (!info) continue;
-        if (info.side === 'buyer') out.buys.push(Object.assign({ conv: c.id, who: who }, info));
-        else if (info.status === 'offer' && info.offer) out.offers.push({ site: 'vinted', title: info.title, offer: info.offer, buyer: who, expires: null, url: 'https://www.vinted.com/inbox/' + c.id, at: c.updated_at || '' });
-      }
-      var ks = Object.keys(cache); if (ks.length > 500) ks.slice(0, ks.length - 400).forEach(function (k) { delete cache[k]; });
-      lset(HQCONV, cache);
-    } catch (e) { if (refused(e)) stop = true; out.diag.inboxErr = String(e.message || e).slice(0, 160); }
-    if (!stop) {
-      try {
-        var r = await vfetch('/api/v2/notifications?page=1&per_page=30', { headers: { accept: 'application/json' }, credentials: 'include' });
-        if (r.ok) {
-          var nj = await r.json(), list = nj.notifications || nj.items || []; out.notesOk = true;
-          if (list[0]) out.diag.noteKeys = Object.keys(list[0]).slice(0, 40);
-          out.notes = list.map(function (x) { return { id: x.id, text: String(x.body || x.text || x.message || x.title || '').replace(/<[^>]+>/g, ' ').slice(0, 240),
-            at: x.updated_at || x.created_at || x.created_at_ts || '', title: String(x.subject_title || x.item_title || '').slice(0, 100), read: !!x.is_read, link: x.link || x.url || '' }; });
-        } else { out.notesOk = false; out.diag.notesStatus = r.status; if (r.status === 403 || r.status === 429) stop = true; }
-      } catch (e) { out.notesOk = false; out.diag.notesErr = String(e.message || e).slice(0, 160); }
-    }
-    if (stop) { st.stopDay = d.toDateString(); lset(HQKEY, st); out.diag.stopped = 'Vinted refused a read - no more dashboard reads today'; }
-    await local('POST', '/hq', out);
+    try { await runnerPush(); } catch (e) {} // 0.5.0: no Vinted request
+    try { await mojoSync(q); } catch (e) {}  // 0.5.0: only when the program asks
   }
   /* ---- 0.3.0 (2026-11-17): keep Mojonator's Vinted links and "eBay + Vinted" marks current, from this always-open tab.
      Why: Mojonator only learned about Vinted listings when its own sync was run, and that had not happened since Nov 8.
@@ -252,7 +200,7 @@
      something changed - runs Mojonator's own Vinted sync (vinted-merge.js syncAll: links listings by exact eBay item number
      from the listing runner's records, marks those live on both sites; a title match is never a link, only an alert) and saves data.json with the GitHub token from the program's config.json. The backup PC gives the main PC
      20 minutes to do it first. Nothing is written between :12 and :30 (the hourly eBay sync commits at :17). */
-  var SYNC_EVERY = 15 * 60 * 1000, XKEY = '__mojo_xsync', CKEY = '__mojo_vconv';
+  var XKEY = '__mojo_xsync', CKEY = '__mojo_vconv', RNKEY = '__mojo_runner_sent';
   /* 0.3.4 (2026-11-27): a Vinted bundle sale email shows only its first item. Vinted's messages hold the whole order (every item id),
      so the helper reads recent sales there and hands them to the program, which takes every item with an exact eBay pair off eBay.
      Each conversation is read once and kept here (keyed by its last change), so later reads only open changed ones. */
@@ -262,14 +210,11 @@
       save: function () { if (!dirty) return; var ks = Object.keys(m); if (ks.length > 600) ks.slice(0, ks.length - 500).forEach(function (k) { delete m[k]; }); lset(CKEY, m); } };
   }
   function slimOrders(list) { return (list || []).map(function (o) { return { txId: o.txId, itemIds: o.itemIds, side: o.side, sale: o.sale, statusCode: o.statusCode, date: o.date, title: o.title, status: o.status, price: o.price }; }); }
-  async function quickOrders() {
-    if (typeof MojoVinted === 'undefined' || !MojoVinted.readOrders) return;
-    var c = convCache(), list = await MojoVinted.readOrders(vget, { cache: c, days: 3, pages: 1 }); c.save();
-    await local('POST', '/orders', { orders: slimOrders(list) });
-  }
   function lget(k, d) { try { var v = JSON.parse(localStorage.getItem(k) || 'null'); return v == null ? d : v; } catch (e) { return d; } }
   function lset(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
-  async function vget(url) { var r = await vfetch(url, { headers: { accept: 'application/json' }, credentials: 'include' }); if (!r.ok) throw new Error('Vinted ' + r.status + ' on ' + url.split('?')[0]); return r.json(); }
+  async function vget(url) {
+    if (/\/api\/v2\/(inbox|conversations|notifications)/.test(url)) throw new Error('0.5.0: Vinted inbox reads are off'); // never requested
+    var r = await vfetch(url, { headers: { accept: 'application/json' }, credentials: 'include' }); if (!r.ok) throw new Error('Vinted ' + r.status + ' on ' + url.split('?')[0]); return r.json(); }
   function runnerLog() {
     var out = lget('__mojo_vinted_log', []).slice();
     var o = lget('__vrun', null);
@@ -338,37 +283,64 @@
     var h = 0; for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
     return String(h) + ':' + s.length;
   }
-  async function mojoSync() {
+  /* 0.5.0: the closet is read only when the program on this PC asks (want_sync), once, 2-9 random minutes later, and never
+     between :12 and :30 (the hourly eBay sync writes data.json then).  On the backup PC the program asks only when the main
+     PC stayed silent. */
+  function dueNow(q) {
     var st = lget(XKEY, {});
-    if (Date.now() - (st.at || 0) < SYNC_EVERY) return;
+    if (!(q && q.want_sync)) { if (st.due) { delete st.due; lset(XKEY, st); } return false; }
+    if (!st.due) { st.due = Date.now() + (2 + Math.random() * 7) * 60000; lset(XKEY, st); return false; }
+    return Date.now() >= st.due;
+  }
+  async function mojoSync(q) {
+    if (!dueNow(q)) return;
+    var st = lget(XKEY, {}), min = new Date().getMinutes();
+    if (min >= 12 && min < 30) { st.due = Date.now() + (31 - min + Math.random() * 4) * 60000; lset(XKEY, st); return; }
     if (typeof MojoVinted === 'undefined' || !MojoVinted.syncAll) return;
     if (/\/items\/(new|\d+\/edit)|\/checkout/.test(location.pathname)) return;
-    st.at = Date.now(); lset(XKEY, st);
-    var cc = convCache(), snap = await MojoVinted.collect(vget, MEMBER, runnerLog(), { cache: cc, days: 60 }); cc.save();
-    snap.vintedOnly = lget('__mojo_vinted_only_log', []);
+    delete st.due; st.at = Date.now(); lset(XKEY, st);
+    var snap = await MojoVinted.collect(vget, MEMBER, runnerLog(), { days: 1, pages: 0 }); // the closet only: the orders part asks for the inbox, which vget refuses
+    snap.orders = []; snap.vintedOnly = lget('__mojo_vinted_only_log', []);
     if (!snap.wardrobe.length) return;
     var out = { items: snap.wardrobe.map(function (o) { return { id: o.id, title: o.title, closed: o.closed, closing: o.closing, hidden: o.hidden, url: o.url, photos: o.photos,
-      favs: o.favs, views: o.views, created: o.created, price: o.price }; }), orders: slimOrders(snap.orders) }; // 0.4.0: counts for the dashboard
+      favs: o.favs, views: o.views, created: o.created, price: o.price }; }) };
     var cfg = null; try { cfg = await local('GET', '/ghtoken'); } catch (e) {}
-    var hash = hashOf(snap), need = hash !== st.hash || Date.now() - (st.synced || 0) > 12 * 3600 * 1000;
-    if (cfg && cfg.token && cfg.repo && need) {
-      if (hash !== st.pendingHash) { st.pendingHash = hash; st.pendingSince = Date.now(); }
-      var wait = cfg.role === 'backup' ? 20 * 60 * 1000 : 0, min = new Date().getMinutes();
-      if (Date.now() - st.pendingSince >= wait && !(min >= 12 && min < 30)) {
-        try {
-          var rep = await pushMojonator(cfg, snap);
-          st.hash = hash; st.synced = Date.now();
-          out.sync = (rep.changed ? 'saved' : 'up to date') + ': ' + rep.listings + ' listings, ' + (rep.runnerLinked + rep.autoLinked.length) + ' linked, ' + rep.crossMarked.length + ' marked eBay + Vinted, ' + rep.pending.length + ' to confirm, ' + rep.newSales.length + ' new sale(s)';
-          out.marked = rep.crossMarked; var items = rep._items; delete rep._items;
-          out.unsure = settleUnsure(rep.unsure, items);
-        } catch (e) { out.sync = 'FAILED ' + String(e.message || e); }
-      }
-    }
-    if (cfg && cfg.token && cfg.repo && out.unsure === undefined && Object.keys(lget(UKEY, {})).length) {
-      try { out.unsure = settleUnsure([], (await readData(cfg)).data.items); } catch (e) {}
+    var hash = hashOf(snap);
+    if (cfg && cfg.token && cfg.repo && hash !== st.hash) {
+      try {
+        var rep = await pushMojonator(cfg, snap);
+        st.hash = hash; st.synced = Date.now();
+        out.sync = (rep.changed ? 'saved' : 'up to date') + ': ' + rep.listings + ' listings, ' + (rep.runnerLinked + rep.autoLinked.length) + ' linked, ' + rep.crossMarked.length + ' marked eBay + Vinted, ' + rep.pending.length + ' to confirm, ' + rep.newSales.length + ' new sale(s)';
+        out.marked = rep.crossMarked; var items = rep._items; delete rep._items;
+        out.unsure = settleUnsure(rep.unsure, items);
+      } catch (e) { out.sync = 'FAILED ' + String(e.message || e); }
     }
     lset(XKEY, st);
     try { await local('POST', '/wardrobe', out); } catch (e) {}
+  }
+  /* 0.5.0: a listing run (or the Mojo Lister Vinted checkbox) in THIS browser left new eBay <-> Vinted pairs in its records.
+     They go to Mojonator straight from those records - the same way tools/mark-run.js does it - with no Vinted request.
+     The main PC's program then sees the new pairs and asks its own helper for one closet read (for the listing photos). */
+  async function runnerPush() {
+    var runner = runnerLog(), only = lget('__mojo_vinted_only_log', []), sent = lget(RNKEY, null);
+    var idsNow = runner.map(function (r) { return String(r.vintedId); }).concat(only.map(function (p) { return 'o' + p.vintedId; }));
+    if (sent === null || !sent.ids) { lset(RNKEY, { ids: idsNow.slice(-3000) }); return; } // first run of 0.5.0: what is there now was sent by the old helper
+    var had = {}; sent.ids.forEach(function (i) { had[i] = 1; });
+    // ONLY the pairs that are new since the last push: an old pair's listing may have sold since, and this snapshot says "for sale"
+    var nr = runner.filter(function (r) { return !had[String(r.vintedId)]; }), no = only.filter(function (p) { return !had['o' + p.vintedId]; });
+    if (!nr.length && !no.length) { if (sent.due) { delete sent.due; lset(RNKEY, sent); } return; }
+    if (!sent.due) { sent.due = Date.now() + (2 + Math.random() * 7) * 60000; lset(RNKEY, sent); return; }
+    var min = new Date().getMinutes();
+    if (Date.now() < sent.due || (min >= 12 && min < 30)) return;
+    if (typeof MojoVinted === 'undefined' || !MojoVinted.syncAll) return;
+    var cfg = await local('GET', '/ghtoken'); if (!(cfg && cfg.token && cfg.repo)) return;
+    var today = new Date().toISOString().slice(0, 10), all = nr.concat(no);
+    var snap = { at: new Date().toISOString(), complete: false, orders: [], runner: nr,
+      vintedOnly: no.map(function (p) { return { vintedId: String(p.vintedId), draftId: p.draftId || '', sku: p.sku || '', upc: p.upc || '', title: p.title || '', price: p.price, cost: p.cost, listedAt: p.listedAt || today }; }),
+      wardrobe: all.map(function (p) { return { id: String(p.vintedId), title: p.title || '', price: p.price, closed: false, hidden: false, reserved: false, closing: '', url: 'https://www.vinted.com/items/' + p.vintedId, photos: [], listedAt: String(p.listedAt || today).slice(0, 10) }; }) };
+    var rep = await pushMojonator(cfg, snap); delete rep._items;
+    lset(RNKEY, { ids: sent.ids.concat(nr.map(function (r) { return String(r.vintedId); }), no.map(function (p) { return 'o' + p.vintedId; })).slice(-3000), at: Date.now() });
+    try { await local('POST', '/wardrobe', { items: [], sync: 'listing-run pairs (no Vinted read): ' + nr.length + ' pair(s), ' + no.length + ' Vinted-only; ' + rep.runnerLinked + ' linked, ' + rep.crossMarked.length + ' marked eBay + Vinted', marked: rep.crossMarked }); } catch (e) {}
   }
   setTimeout(tick, 15000); setInterval(tick, EVERY);
 })();

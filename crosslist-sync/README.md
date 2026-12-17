@@ -129,3 +129,23 @@ Vinted pickup and "should have arrived" emails from the Gmail inbox, and the Vin
 browser helper (0.4.0) reads once an hour in the daytime. The data is encrypted on this PC and published as hq.enc on the hq-data branch.
 The first run sends "Your Garage HQ dashboard link" to the phone: open it once on each device. The 2-day Vinted report windows alert the phone
 when they open, at 24 h left and at 6 h left, until "Got it" is tapped on the page. Optional config: "hq": {"token": "...", "enabled": true}.
+
+## 0.4.6 + helper 0.5.0 (2026-12-17) - no Vinted reads on a clock
+Doug: "You were already supposed to convert everything to using email reads... fix this now". Before this, the Chrome helper read
+the whole Vinted closet and inbox every 15 minutes on BOTH PCs around the clock, read the inbox, conversations and notifications
+hourly for the dashboard, and reloaded the Vinted page every ~30 minutes. Now:
+- **Sales**: from the Vinted sale and shipping-label emails, in All Mail AND Trash (Doug trashes mail as it comes in).
+  Only exact eBay <-> Vinted pairs are acted on, as before. A label email never acts by title; it only asks for one closet read.
+- **Closet read** (the only Vinted read left, apart from hide/relist themselves): once, 2-9 random minutes after the program asks
+  (`want_sync` in /queue), never at :12-:30. The main PC asks after a Vinted sale or shipping-label email, after a hide, after a
+  relist, and when a listing run's new pairs reach Mojonator without photos. The backup PC asks only when it had to act or alert
+  itself (the main PC was silent). The inbox, conversations and notifications are never requested.
+- **Listing-run pairs**: the helper in the Chrome where the run was made sends the NEW pairs to Mojonator straight from its run
+  records (like tools/mark-run.js), with no Vinted read.
+- **Dashboard**: Vinted messages, purchases, lost-package dates and offers come from Doug's Vinted emails. The browser helper's
+  hq-vinted.json is no longer used. Vinted favorites/views on the dashboard only change when the closet is read at an event.
+- **Page reload**: only when the program on that PC cannot be reached (at most hourly), or before Vinted work on a page more than
+  6 hours old.
+- Mojonator Vinted Sync userscript 1.1.0: manual only ("Sync now" / the button), no 30-minute timer.
+- Not verified against real emails: the wording of Vinted's "new message" and purchase emails (the dashboard's mailKinds list shows
+  how each recent email was classified).

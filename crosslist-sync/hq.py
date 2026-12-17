@@ -154,6 +154,7 @@ NOTICE_RE = re.compile(r"should have (?:been )?(?:arrived|delivered)|seems? (?:t
                        r"|is everything ok|everything ok with your order|confirm (?:that )?everything|2 days to (?:report|let us know)", re.I)
 PICKUP_RE = re.compile(r"delivered your (?:package|parcel)|(?:is|are) (?:now )?ready (?:for|to be|to) (?:pick ?up|collect)|ready for (?:pick ?up|collection)|waiting for you at", re.I)
 # Seller side, and SpeedX drop-off notices ("We'll take it from here!", "We're all set for SpeedX to take over") are NOT purchase windows (2026-12-10)
+BOUGHT_RE = re.compile(r"your purchase|you bought|thanks for (?:your )?(?:buying|purchase|order)|order confirm|receipt for|you(?:'ve| have) paid", re.I)
 SELLER_SIDE_RE = re.compile(r"you sold|the buyer|your balance|payment (?:has been )?(?:released|transferred)|money (?:has been )?(?:added|transferred)|ship (?:it|your item)|shipping label"
                             r"|take it from here|to take over|dropped off|drop[- ]off|on (?:its|the) way to the buyer", re.I)
 
@@ -189,7 +190,14 @@ def classify_mail(raw):
     mu = re.match(r'\s*Order update for (.+?)\s*$', subject, re.I)
     mo = re.match(r'\s*New offer for (.+?)\s*$', subject, re.I)
     mr = re.search(r'refund for ["\u201c](.+?)["\u201d]', subject, re.I) or re.search(r'return (?:for|of) ["\u201c](.+?)["\u201d]', subject, re.I)
-    if mo:  # 0.4.2: someone offered on one of Doug's Vinted listings
+    ml2 = re.search(r"after ([A-Z][a-z]{2,8}\.? \d{1,2})(?:,? (\d{4}))?.{0,120}?2 days to report a lost (?:package|parcel|order)", text.replace('\u2019', "'"), re.I)
+    if ml2: extra['lost'] = ml2.group(1).replace('.', '') + (' ' + ml2.group(2) if ml2.group(2) else '')
+    if re.search(r'\bmessages?\b', subject, re.I) and not re.search(r'\b(?:sold|offer|shipping label)\b', subject, re.I) and not mo:
+        # 0.4.6: Vinted's "new message" email - the dashboard's Vinted inbox now comes from these, not from the helper
+        kind = 'message'
+        mw = re.search(r'(?:from|by)\s+@?([A-Za-z0-9_.-]{2,40})', subject) or re.search(r'^\s*@?([A-Za-z0-9_.-]{2,40})\s+(?:sent|wrote|replied|has sent)', subject, re.I)
+        extra['who'] = mw.group(1) if mw else ''
+    elif mo:  # 0.4.2: someone offered on one of Doug's Vinted listings
         kind = 'offer'; titles = [re.sub(r'\s+-\s+[A-Z0-9 ]{1,12}$', '', mo.group(1)).strip()] + titles
         am = re.search(r'\$\s?(\d+(?:\.\d{2})?)', text); offer = am.group(1) if am else None
     elif mr:  # 0.4.2: a refund/return closes that order's report window
@@ -212,8 +220,43 @@ def classify_mail(raw):
     elif PICKUP_RE.search(s): kind = 'pickup'
     elif NOTICE_RE.search(s): kind = 'notice'
     elif re.search(r'\bdelivered\b', s, re.I): kind = 'delivered'
+    # 0.4.6: Doug's own Vinted PURCHASES from their emails (the dashboard's Incoming used to come from the helper's inbox reads)
+    elif BOUGHT_RE.search(s):
+        kind = 'vbought'; mt = re.search(r'(?:purchase of|you bought|order for|receipt for)\s+["\u201c]?(.+?)["\u201d]?(?:\s+(?:is|has|was|for|from)\b|[.!]|$)', subject, re.I)
+        if mt: titles = [mt.group(1).strip()] + [t for t in titles if t != mt.group(1).strip()]
+    elif mu and re.search(r'(?:has been|was) (?:shipped|sent)|is on (?:its|the) way|on its way to you', text, re.I):
+        kind = 'vbshipped'; titles = [mu.group(1).strip()] + titles
     else: kind = 'other'
+    if mu and not titles: titles = [mu.group(1).strip()]  # 0.4.6: "Order update for <title>" names the item even when the body has no picture
     return dict({'id': mid, 'at': at, 'subject': subject[:140], 'kind': kind, 'titles': titles[:12], 'shop': shop, 'text': text[:240], 'offer': offer}, **extra)
+
+
+def vinted_email_vin(mails, now):
+    """0.4.6 (Doug 2026-12-17, no more Vinted reads on a clock): the dashboard's Vinted inbox, Doug's Vinted purchases and
+    their lost-package dates, from his Vinted emails instead of the browser helper's hourly inbox reads.
+    -> {'inbox': [...], 'buys': [...], 'offers': [], 'notes': []} in the shape the helper used to send."""
+    inbox, buys = [], {}
+    for m in sorted(mails, key=lambda m: -(m.get('at') or 0)):
+        k = m.get('kind')
+        if k == 'message' and len(inbox) < 12:
+            inbox.append({'id': '', 'unread': now - (m.get('at') or 0) < 6 * 3600, 'text': (m.get('text') or '')[:160], 'at': m.get('at') or 0,
+                          'who': m.get('who') or '', 'title': (m.get('titles') or [''])[0][:100]})
+    for m in sorted(mails, key=lambda m: m.get('at') or 0):
+        k, t = m.get('kind'), (m.get('titles') or [''])[0]
+        if k not in ('vbought', 'vbshipped', 'notice', 'pickup', 'delivered', 'refund') and not m.get('lost'): continue
+        key = 'mail:' + (norm(t) if t else m['id'])
+        b = buys.get(key)
+        if b is None:
+            if k in ('refund',): continue
+            b = buys[key] = {'conv': key, 'url': 'https://www.vinted.com/inbox', 'who': '', 'title': t or m.get('subject') or 'Vinted order', 'status': 'paid', 'lost': None, 'at': m.get('at') or 0}
+        b['at'] = m.get('at') or b['at']
+        if k in ('vbshipped', 'notice'): b['status'] = 'shipped'
+        elif k == 'pickup': b['status'] = 'pickup'
+        elif k == 'delivered': b['status'] = 'delivered'
+        elif k == 'refund': b['status'] = 'canceled'
+        if m.get('lost'): b['lost'] = m['lost']
+    keep = [b for b in buys.values() if b['status'] != 'delivered' or b['lost']]
+    return {'inbox': inbox, 'buys': keep, 'offers': [], 'notes': []}
 
 
 def split_titles(s):
@@ -347,9 +390,7 @@ class HQ:
         if mails is None: mails = self.cache.get('mails', [])
         self.cache.update({'sold': sold, 'bought': bought, 'msgs': msgs, 'offers': offers, 'mails': mails})
         part('Got it taps', self.read_gotit)
-        vin = self.c.load_json(self.vfile, {}) or {}
-        if vin.get('at'): src['Vinted (browser helper)'] = vin['at']
-        if vin.get('notesOk') is False: issues.append('Vinted notifications could not be read by the browser helper')
+        vin = vinted_email_vin(mails, self.c.now())  # 0.4.6: Vinted inbox, purchases and lost-package dates from email, no helper reads
 
         items = self.mojonator_items()
         ward = {str(w.get('id')): w for w in self.svc.wardrobe()}
@@ -453,8 +494,8 @@ class HQ:
         g = self.svc.cfg.get('gmail') or {}
         if not g.get('app_password'): raise RuntimeError('no Gmail app password in config.json')
         cut = self.c.now() - 10 * 86400
-        if self.cache.get('mail_cv') != 4:  # classifier changed (0.4.5): read every email again
-            self.cache['mails'] = []; self.cache['mail_uids'] = {}; self.cache['mail_cv'] = 4
+        if self.cache.get('mail_cv') != 5:  # classifier changed (0.4.6): read every email again
+            self.cache['mails'] = []; self.cache['mail_uids'] = {}; self.cache['mail_cv'] = 5
         kept = {m['id']: m for m in self.cache.get('mails', []) if m.get('id') and (m.get('at') or 0) > cut}
         M = imaplib.IMAP4_SSL('imap.gmail.com', 993, ssl_context=ssl.create_default_context(), timeout=60)
         try:
@@ -673,8 +714,8 @@ class HQ:
             if b.get('status') in ('completed', 'canceled'): continue
             w = next((x for x in windows if x['id'] == lost_by_conv.get(str(b.get('conv')))), None) or \
                 next((x for x in windows if b.get('title') and norm(b['title']) == norm(x['title'])), None)
-            inc.append({'site': 'vinted', 'title': b.get('title') or '', 'who': b.get('who') or '', 'status': {'paid': 'Paid, not shipped yet', 'shipped': 'Shipped', 'offer': 'Offer'}.get(b.get('status'), b.get('status') or ''),
-                        'url': 'https://www.vinted.com/inbox/' + str(b.get('conv') or ''), 'at': _iso_ts(b.get('at')), 'window': w['id'] if w else '',
+            inc.append({'site': 'vinted', 'title': b.get('title') or '', 'who': b.get('who') or '', 'status': {'paid': 'Paid, not shipped yet', 'shipped': 'Shipped', 'offer': 'Offer', 'delivered': 'Delivered', 'pickup': 'Ready for pickup'}.get(b.get('status'), b.get('status') or ''),
+                        'url': b.get('url') or 'https://www.vinted.com/inbox/' + str(b.get('conv') or ''), 'at': _iso_ts(b.get('at')), 'window': w['id'] if w else '',
                         'stale': b.get('status') == 'shipped' and now - _iso_ts(b.get('at')) > 6 * 86400})
         inc.sort(key=lambda i: -(i['at'] or 0))
 

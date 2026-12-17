@@ -24,7 +24,7 @@ from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hq  # 0.4.0: Garage HQ dashboard data
 
-VERSION = '0.4.5'
+VERSION = '0.4.6'
 BASE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, 'frozen', False) else __file__))
 CONFIG_FILE = os.path.join(BASE, 'config.json')
 STATE_FILE = os.path.join(BASE, 'state.json')
@@ -171,7 +171,7 @@ class Links:
     def __init__(self, cfg, state):
         self.cfg, self.state = cfg, state
         self.by_ebay, self.by_photo, self.by_title, self.by_vinted, self.count = {}, {}, {}, {}, 0
-        self.live, self.sku_of, self.items_seen = [], {}, 0
+        self.live, self.sku_of, self.items_seen, self.nophoto = [], {}, 0, set()
 
     def refresh(self):
         g = self.cfg['github']
@@ -194,7 +194,7 @@ class Links:
 
     def build(self, items):
         by_ebay, by_photo, by_title, by_vinted, n = {}, {}, {}, {}, 0
-        live, sku_of = [], {}
+        live, sku_of, nophoto = [], {}, set()
         for it in items:
             if it.get('ebayItemId'): sku_of[str(it['ebayItemId'])] = it.get('sku') or it.get('location') or ''
             q = it.get('quantity')
@@ -222,9 +222,11 @@ class Links:
             ids = [rec['ebayItemId']] + [str(p) for p in ((it.get('relist') or {}).get('prevIds') or [])]
             for i in ids:
                 if i: by_ebay.setdefault(i, []).append(rec)
+            got_photo = False
             for u in it.get('vintedPhotos') or []:
                 m = PHOTO_RE.search(u)
-                if m: by_photo.setdefault(m.group(1), []).append(rec)
+                if m: by_photo.setdefault(m.group(1), []).append(rec); got_photo = True
+            if rec['exact'] and not got_photo and rec['vintedStatus'] in ('', 'active') and rec['status'] == 'listed': nophoto.add(rec['vintedId'])
             by_title.setdefault(norm_title(rec['title']), []).append(rec)
         # 0.3.6: a copy the program just relisted on Vinted is known at once - Mojonator learns of it on the browser helper's next sync
         for vid, t in list((self.state.get('relist_links') or {}).items()):
@@ -235,6 +237,7 @@ class Links:
             for c in t.get('codes') or []: by_photo.setdefault(c, []).append(rec)
             by_title.setdefault(norm_title(rec['title']), []).append(rec)
         self.by_ebay, self.by_photo, self.by_title, self.by_vinted, self.count = by_ebay, by_photo, by_title, by_vinted, n
+        self.nophoto = nophoto
 
     def for_ebay_item(self, item_id):
         recs = {r['id']: r for r in self.by_ebay.get(str(item_id), [])}
@@ -425,26 +428,34 @@ class Mail:
     def __init__(self, cfg): self.g = cfg['gmail']
 
     def sale_emails(self, days=3):
-        """Raw bytes of recent Vinted sale emails, from All Mail (works even if they were archived or read)."""
+        """Raw bytes of recent Vinted sale and shipping-label emails, from All Mail AND Trash (0.4.6: Doug trashes mail as it
+        comes in, and Gmail's All Mail leaves Trash out).  A label email lists every item of an order, a sale email often
+        only the first."""
         M = imaplib.IMAP4_SSL('imap.gmail.com', 993, ssl_context=ssl.create_default_context(), timeout=60)
         try:
             M.login(self.g['user'], self.g['app_password'].replace(' ', ''))
-            box = 'INBOX'
-            typ, boxes = M.list()
-            for b in boxes or []:
+            boxes = {}
+            typ, lst = M.list()
+            for b in lst or []:
                 s = b.decode('utf-8', 'replace')
-                if '\\All' in s:
-                    m = re.search(r'"([^"]+)"\s*$', s) or re.search(r'(\S+)\s*$', s)
-                    if m: box = m.group(1)
-            typ, _ = M.select('"%s"' % box, readonly=True)
-            if typ != 'OK': M.select('INBOX', readonly=True)
-            q = 'from:vinted.com subject:(sold) newer_than:%dd' % days
-            typ, data = M.uid('SEARCH', None, 'X-GM-RAW', '"%s"' % q)
-            if typ != 'OK': raise RuntimeError('mail search failed')
+                m = re.search(r'"([^"]+)"\s*$', s) or re.search(r'(\S+)\s*$', s)
+                if not m: continue
+                if '\\All' in s: boxes['all'] = m.group(1)
+                if '\\Trash' in s: boxes['trash'] = m.group(1)
+            q = 'from:vinted.com (subject:(sold) OR subject:(shipping label)) newer_than:%dd' % days
             out = []
-            for uid in (data[0] or b'').split()[-60:]:
-                typ, d = M.uid('FETCH', uid, '(BODY.PEEK[])')
-                if typ == 'OK' and d and isinstance(d[0], tuple): out.append(d[0][1])
+            for which in ('all', 'trash'):
+                box = boxes.get(which) or ('INBOX' if which == 'all' else None)
+                if not box: continue
+                typ, _ = M.select('"%s"' % box, readonly=True)
+                if typ != 'OK': continue
+                typ, data = M.uid('SEARCH', None, 'X-GM-RAW', '"%s"' % q)
+                if typ != 'OK':
+                    if which == 'all': raise RuntimeError('mail search failed')
+                    continue
+                for uid in (data[0] or b'').split()[-60:]:
+                    typ, d = M.uid('FETCH', uid, '(BODY.PEEK[])')
+                    if typ == 'OK' and d and isinstance(d[0], tuple): out.append(d[0][1])
             return out
         finally:
             try: M.logout()
@@ -466,6 +477,25 @@ class Service:
     live = property(lambda self: self.cfg.get('mode') == 'live' and not self.dry)
     backup = property(lambda self: self.cfg.get('role') == 'backup')
     pc = property(lambda self: self.cfg.get('pc_name') or ('backup PC' if self.backup else 'X51'))
+
+    # ---- 0.4.6 (Doug 2026-12-17: "convert everything to using email reads"): the browser helper no longer reads the Vinted
+    #      closet on a clock.  It reads it once, a few random minutes later, only when this asks: after a Vinted sale or
+    #      shipping-label email, after it hid or relisted something, or after a new listing run's pairs reached Mojonator.
+    #      Main PC only; the backup asks only when it had to act or alert itself (the main PC was silent).
+    def want_sync(self, why):
+        if self.dry: return
+        if not self.state.get('want_sync') or (self.state.get('sync_at') or 0) >= self.state['want_sync']: log('closet read requested from the browser helper: %s' % why)
+        self.state['want_sync'] = now()
+
+    def new_pairs_check(self):
+        """Main PC: exact pairs in Mojonator whose Vinted photos are not known yet (a listing run just marked them) -> one closet read."""
+        if self.backup or self.dry: return
+        ids = sorted(self.links.nophoto)
+        seen = self.state.get('nophoto_seen')
+        self.state['nophoto_seen'] = ids[-500:]
+        if seen is None: return  # first look is the baseline
+        fresh = set(ids) - set(seen)
+        if fresh: self.want_sync('%d new cross-listed pair(s) in Mojonator' % len(fresh))
 
     def too_fresh(self, key):
         """Backup only: a sale is left alone until backup_delay_minutes after this PC first saw it, so the main PC goes first."""
@@ -497,7 +527,7 @@ class Service:
             got = self.alerts.recent_titles()
             if got is not None and title in got:  # the main PC already told Doug exactly this
                 log('alert not repeated (already sent by the main PC): %s' % title); return
-        self.alerts.send(title, body, click=click, key=key, high=high)
+        if self.alerts.send(title, body, click=click, key=key, high=high) and self.backup: self.want_sync('backup alert: ' + title[:40])
 
     # ---- 0.3.2 (Doug 2026-11-18): silence must never be the 'it worked' signal - every handled cross-listed sale says so.
     #      The backup PC uses the same titles, so tell() drops its copy when the main PC already sent it, and sends it
@@ -651,6 +681,7 @@ class Service:
                        'vintedUrl': 'https://www.vinted.com/items/' + new, 'vintedStatus': 'active', 'crossStatus': 'both', 'status': 'listed', 'account': 'V',
                        'exact': True, 'saleDate': '', 'ebayQty': None, 'relistTo': ''}
                 self.state.setdefault('relist_links', {})[new] = {'rec': rec, 'codes': codes, 'at': now()}
+                self.want_sync('Vinted relist')  # 0.4.6: Mojonator learns of the new listing on that read
                 log('Vinted relist: "%s" sold listing %s -> new listing %s (paired with eBay %s)' % (j['title'][:60], sold, new, j['ebayId']))
                 record_action('relist-vinted', j['title'], j['ebayId'], new, 'relisted (from %s)' % sold)
                 self.alerts.send('Back up on Vinted: ' + j['title'][:50], 'Sold on Vinted and relisted from the spare copies (eBay %s). Same price. Location %s.' % (j['ebayId'], j['sku'] or '?'),
@@ -748,12 +779,14 @@ class Service:
             if m['id'] in self.state['emails']: continue
             if not baseline and m['sold'] and self.too_fresh('m:' + m['id']): continue
             self.state['emails'][m['id']] = now(); new += 1
+            if not baseline and not m['sold'] and re.search(r'shipping label', m['subject'], re.I) and not self.backup:
+                self.want_sync('Vinted shipping label email')  # 0.4.6: a label lists every item of the order - read the closet once so a bundle's items come off eBay
             if baseline or not m['sold']: continue
             name = (m['titles'][0] if m['titles'] else m['subject'])[:70]
             if not m['codes']:
                 self.tell('Check Vinted sale', 'A Vinted sale email had no item photo to match (%s). Check whether the item is on eBay.' % name, key='nocode:' + m['id'], high=True); continue
             self.note('Vinted sale email: %s' % name)
-            self.state['want_orders'] = now()  # 0.3.4: the email shows only the first item of a bundle - have the browser helper read the whole order
+            if not self.backup: self.want_sync('Vinted sale email')  # 0.4.6 (was want_orders): the email may show only the first item of a bundle
             recs = self.links.for_photo_codes(m['codes'])
             unmatched = [c for c in m['codes'] if not self.links.by_photo.get(c)]
             for rec in recs: self.sold_on('vinted', rec, m['id'])
@@ -895,7 +928,7 @@ class Service:
 
     def cycle(self):
         ok = True; first = not self.state.get('baselined')
-        steps = [('Mojonator links', lambda: self.links.refresh()),
+        steps = [('Mojonator links', lambda: (self.links.refresh(), self.new_pairs_check())),
                  ('eBay orders', lambda: self.check_ebay(baseline=first)),
                  ('Vinted sale emails', lambda: self.check_mail(baseline=first)),
                  ('Vinted orders backstop', lambda: None if first else self.backstop())]
@@ -951,8 +984,10 @@ def make_handler(svc):
                     q = [{'vintedId': x['vintedId'], 'title': x['title']} for x in svc.state['queue'] if not x['done']] if svc.live else []
                     rl = [{'soldId': j['soldId'], 'ebayId': j['ebayId'], 'sku': j['sku'], 'title': j['title']} for j in (svc.state.get('relists') or {}).values()
                           if not j['done'] and now() >= j['due']] if svc.relist_ok() else []
-                    want = now() - (svc.state.get('want_orders') or 0) < 3 * 3600 and (svc.state.get('orders_at') or 0) < svc.state.get('want_orders', 0)
-                self._send(200, {'mode': svc.cfg.get('mode'), 'queue': q, 'relist': rl, 'version': VERSION, 'role': 'backup' if svc.backup else 'main', 'want_orders': bool(want)})
+                    ws = svc.state.get('want_sync') or 0
+                    want = now() - ws < 6 * 3600 and (svc.state.get('sync_at') or 0) < ws  # 0.4.6
+                self._send(200, {'mode': svc.cfg.get('mode'), 'queue': q, 'relist': rl, 'version': VERSION, 'role': 'backup' if svc.backup else 'main',
+                                 'want_sync': bool(want), 'want_orders': False})
             elif self.path.startswith('/ghtoken'):  # 0.3.0: the browser helper keeps Mojonator's Vinted links up to date with this
                 g = svc.cfg.get('github', {})
                 self._send(200, {'token': g.get('token') or '', 'repo': g.get('repo') or '', 'role': 'backup' if svc.backup else 'main', 'version': VERSION})
@@ -978,6 +1013,7 @@ def make_handler(svc):
                     for x in svc.state['queue']:
                         if x['vintedId'] == vid and not x['done']:
                             if good: x['done'] = True
+                            if good and acted: svc.want_sync('Vinted listing hidden')
                             log('Vinted hide %s: %s %s' % (vid, ('confirmed hidden' if acted else 'was already off sale, nothing to do -') if good else 'FAILED', body.get('detail') or ''))
                             record_action('hide-vinted', x['title'], x.get('ebayId', ''), vid, ('hidden (checked)' if acted else 'already off sale') if good else 'FAILED ' + str(body.get('detail') or '')[:150])
                             if good and acted and svc.backup:
@@ -1004,7 +1040,7 @@ def make_handler(svc):
                 with lock:
                     svc.state['browser_seen'] = now()
                     if items:
-                        save_json(WARD_FILE, {'at': iso(), 'items': items}); svc.state['wardrobe_at'] = now()
+                        save_json(WARD_FILE, {'at': iso(), 'items': items}); svc.state['wardrobe_at'] = now(); svc.state['sync_at'] = now()
                     for u in body.get('unsure') or []:  # Mojonator could not tell which eBay listing a new Vinted listing belongs to
                         opts = ', '.join('%s %s' % (e.get('ebayItemId'), e.get('sku') or '') for e in (u.get('ebay') or [])[:4])
                         svc.alerts.send('Is this cross-listed? ' + str(u.get('title') or '')[:55], 'A Vinted listing has the same title as live eBay listing(s) %s. It is NOT marked as cross-listed and the program will not act on it. If it is the same item, link it in Mojonator (Vinted, Needs confirmation) or tell Claude.' % opts,

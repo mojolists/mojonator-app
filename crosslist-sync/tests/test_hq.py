@@ -124,14 +124,17 @@ assert d['sales']['vinted']['count'] == 1, d['sales']
 locs = [(p['site'], p['loc'], p['title']) for p in d['pack']]
 assert ('ebay', 'A3', 'Rod Stewart Out Of Order Cassette') in locs and ('vinted', 'GBB', 'Phil Collins Face Value CD') in locs, locs
 assert d['outgoing'][0]['url'].endswith('9400111'), d['outgoing']
-assert [i['title'] for i in d['incoming']] == ['50 CD lot', '11 cassette lot'] or set(i['title'] for i in d['incoming']) == {'50 CD lot', '11 cassette lot'}, d['incoming']
+# 0.4.6: Vinted purchases come from the emails now (the helper's old inbox file is ignored)
+assert set(i['title'] for i in d['incoming']) == {'50 CD lot', '11 cassette lot', 'Horror DVD bundle'}, d['incoming']
+assert [i for i in d['incoming'] if i['title'] == '11 cassette lot'][0]['status'] == 'Ready for pickup', d['incoming']
+assert d['vintedInbox'] == [], d['vintedInbox']
 cas = [i for i in d['incoming'] if i['title'] == '11 cassette lot'][0]
 w = {x['id']: x for x in d['windows']}[cas['window']]
 assert w['kind'] == 'pickup' and w['shop'] == 'Pronto Media' and abs(w['deadline'] - (now - 3600 + 48 * 3600)) < 5, w
 hor = [x for x in d['windows'] if x['title'] == 'Horror DVD bundle'][0]
 assert hor['deadline'] - now < 9 * 3600, hor
 assert d['ebayUnread'] == 1 and d['ebayMsgs'][0]['from'] == 'buyer9', d['ebayMsgs']
-assert {o['title'] for o in d['offers']} == {'Princess Bride Criterion', 'Saw DVD', 'The Fixx Greatest Hits Cassette 1989 MCA'}, d['offers']
+assert {o['title'] for o in d['offers']} == {'Princess Bride Criterion', 'The Fixx Greatest Hits Cassette 1989 MCA'}, d['offers']
 assert [o for o in d['offers'] if o['title'].startswith('The Fixx')][0]['offer'] == '4.50'
 wk = {c['title']: c for c in d['week']}
 assert 'Rod Stewart Out Of Order Cassette' in wk and 'Fall Out Boy Videos DVD' in wk and 'TMNT Blu-ray' in wk and 'Old one' not in wk, list(wk)
@@ -175,13 +178,20 @@ print('backup skip ok')
 import datetime
 lw = H.lost_window('Jan 01', int(time.mktime(datetime.datetime(2026, 12, 10, 17, 0).timetuple())))
 assert time.localtime(lw[0])[:4] == (2027, 1, 2, 0) and lw[1] - lw[0] == 48 * 3600, lw
-v = X.load_json(svc.hq.vfile, {}); fut = time.strftime('%b %d', time.localtime(now + 10 * 86400))
-v['buys'].append({'conv': 501, 'who': 'dalekseller', 'title': 'Doctor Who Eve of the Daleks Blu-ray', 'status': 'shipped', 'at': X.iso(now - 9 * 86400), 'lost': fut})
-X.save_json(svc.hq.vfile, v); n = len(sent); svc.hq.st['tick_at'] = 0; svc.hq.tick()
+fut = time.strftime('%b %d', time.localtime(now + 10 * 86400))
+# 0.4.6: the date now comes from Vinted's email about the late order, not from the helper reading the conversation
+cl = H.classify_mail(mail('Order update for Doctor Who Eve of the Daleks Blu-ray', "<p>No problem, your order should arrive soon. In case it doesn\u2019t, after %s you\u2019ll have 2 days to report a lost package and receive a full refund.</p>" % fut))
+assert cl['lost'] == fut, cl
+mails.append(dict(cl, uid='9', at=int(now - 9 * 86400 + 100)))
+cm = H.classify_mail(mail('You have a new message from tapefan', '<p>Can you bundle the two Fastway tapes?</p>'))
+assert cm['kind'] == 'message' and cm['who'] == 'tapefan', cm
+mails.append(dict(cm, uid='10', at=int(now - 900)))
+n = len(sent); svc.hq.st['tick_at'] = 0; svc.hq.tick()
 d4 = json.loads(H.unseal(key, json.loads(__import__('base64').b64decode(published[-1]))))
 lw4 = [x for x in d4['windows'] if x['kind'] == 'lost'][0]
 assert lw4['start'] > now and [i for i in d4['incoming'] if i['title'].startswith('Doctor Who')][0]['window'] == lw4['id'], d4['incoming']
 new = sent[n:]; assert len(new) == 1 and new[0][0].startswith('Vinted lost-package window'), new
+assert d4['vintedInbox'][0]['who'] == 'tapefan' and d4['vintedUnread'] == 1, d4['vintedInbox']
 print('lost-package window ok:', new[0][0])
 
 # ---- 0.4.5: Vinted To pack / Outgoing from Doug's emails (wording copied from his real Dec 11-15 emails)

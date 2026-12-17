@@ -47,7 +47,7 @@ def make(mode, every=False, backstop=False):
     del sent[:]
     cfg = json.loads(json.dumps(X.DEFAULT_CONFIG)); cfg['mode'] = mode; cfg['github']['local_file'] = data_path
     assert cfg['notify_every_sale'] is True; cfg['notify_every_sale'] = every  # the older tests below run with the 0.3.3 'needed nothing' alerts off
-    s = X.Service(cfg); s.ebay = FakeEbay(); s.mail = FakeMail()
+    s = X.Service(cfg); s.hq.tick = lambda: None; s.ebay = FakeEbay(); s.mail = FakeMail()
     if not backstop: s.backstop = lambda: (0, 0)  # the older tests below run without the 0.3.4 backstop (today's real sales would trigger it)
     assert s.cycle()  # baseline
     return s
@@ -269,23 +269,25 @@ def make4(mode='live'):
     for f in os.listdir(tmp): os.remove(os.path.join(tmp, f))
     del sent[:]
     cfg = json.loads(json.dumps(X.DEFAULT_CONFIG)); cfg['mode'] = mode; cfg['github']['local_file'] = tdata; cfg['notify_every_sale'] = False
-    s = X.Service(cfg); s.ebay = FakeEbay(); s.mail = FakeMail(); assert s.cycle(); s.state['browser_seen'] = time.time(); return s
+    s = X.Service(cfg); s.hq.tick = lambda: None; s.ebay = FakeEbay(); s.mail = FakeMail(); assert s.cycle(); s.state['browser_seen'] = time.time(); return s
 code = lambda r: X.PHOTO_RE.search(r['vintedPhotos'][0]).group(1)
 
 # 1. a 3-item bundle: the email shows item 1 only; the helper reports the order -> all 3 off eBay, each said once
 s = make4()
 s.mail.raws = [vinted_mail('<bun1@v>', P1['title'], code(P1))]; s.cycle()
-assert s.ebay.zeroed == [str(P1['ebayItemId'])] and s.state.get('want_orders'), s.ebay.zeroed
+assert s.ebay.zeroed == [str(P1['ebayItemId'])] and s.state.get('want_sync'), s.ebay.zeroed
 srv = ThreadingHTTPServer(('127.0.0.1', 0), X.make_handler(s)); threading.Thread(target=srv.serve_forever, daemon=True).start()
 port = srv.server_address[1]
 def call(path, body=None):
     r = urllib.request.Request('http://127.0.0.1:%d%s' % (port, path), data=json.dumps(body).encode() if body is not None else None, headers={'Content-Type': 'application/json'})
     return json.loads(urllib.request.urlopen(r, timeout=5).read())
-assert call('/queue')['want_orders'] is True
+q0 = call('/queue'); assert q0['want_sync'] is True and q0['want_orders'] is False  # 0.4.6: one closet read, no inbox reads
 order = {'txId': '900001', 'itemIds': [str(P1['vintedId']), str(P2['vintedId']), str(P3['vintedId'])], 'side': 'seller', 'sale': True, 'statusCode': 230, 'date': today + 'T10:00:00Z', 'title': P1['title']}
 assert call('/orders', {'orders': [order, {'txId': '900002', 'itemIds': [str(P4['vintedId'])], 'side': 'seller', 'sale': False, 'statusCode': 500, 'date': today, 'title': 'x'}]})['count'] == 2
 assert X.wake.is_set(); X.wake.clear()
-assert call('/queue')['want_orders'] is False  # answered
+assert call('/queue')['want_sync'] is True  # the old orders read does not answer it
+assert call('/wardrobe', {'items': [{'id': str(P4['vintedId']), 'title': P4['title'], 'closed': False, 'photos': []}]})['count'] == 1
+assert call('/queue')['want_sync'] is False  # answered by the closet read
 s.cycle()
 assert sorted(s.ebay.zeroed) == sorted(str(p['ebayItemId']) for p in (P1, P2, P3)), s.ebay.zeroed  # P4's order was not a sale
 assert len([t for t in sent if t[0].startswith('Sold on Vinted, off eBay')]) == 3, sent
@@ -338,5 +340,18 @@ age(b, 21); b.cycle(); assert len(b.ebay.zeroed) == 3 and all(t[0].startswith('B
 # 6. too many at once -> stop and alert
 s = make4(); s.BACKSTOP_MAX = 2; s.take_orders([order]); s.cycle(); assert len(s.ebay.zeroed) == 2 and any('too many' in t[0] for t in sent), sent
 print('modes ok')
+
+# ---- 0.4.6: no Vinted reads on a clock - the helper reads the closet once, only when the program asks
+s = make4(); assert not s.state.get('want_sync'), 'nothing asked at start'
+lab = vinted_mail('<lab1@v>', P1['title'], None, subject=P1['title'] + ', ' + P2['title'] + ' shipping label', extra='Transaction ID: 123456789')
+s.mail.raws = [lab]; s.cycle(); assert s.state.get('want_sync') and not s.ebay.zeroed, 'a label email asks for one closet read and changes nothing by title'
+s.state['sync_at'] = time.time() + 1
+s.links.nophoto = {'1', '2'}; s.state['nophoto_seen'] = ['1']; s.state['want_sync'] = 0; s.new_pairs_check(); assert s.state['want_sync'], 'new pairs from a listing run ask for one read'
+s.state['want_sync'] = 0; s.new_pairs_check(); assert not s.state['want_sync'], 'same pairs: no second read'
+# backup PC: a sale email alone never asks its helper to read Vinted
+s = make4(); s.cfg['role'] = 'backup'; s.state['want_sync'] = 0
+s.mail.raws = [vinted_mail('<bk1@v>', 'Nothing linked to this', None)]; s.check_mail()
+assert not s.state.get('want_sync'), s.state.get('want_sync')
+print('0.4.6 event-only closet reads ok')
 os.remove(tdata)
 print('0.3.4 ALL PASS')
