@@ -31,7 +31,7 @@ def make(mode='live', role='main'):
     del sent[:]
     cfg = json.loads(json.dumps(X.DEFAULT_CONFIG)); cfg['mode'] = mode; cfg['role'] = role; cfg['github']['local_file'] = tdata
     cfg['notify_every_sale'] = False; cfg['relist_delay_minutes'] = 0
-    s = X.Service(cfg); s.hq.tick = lambda: None; s.ebay = FakeEbay(); s.mail = FakeMail(); s.backstop = lambda: (0, 0)
+    s = X.Service(cfg); s.ebay = FakeEbay(); s.mail = FakeMail(); s.backstop = lambda: (0, 0)
     assert s.cycle(); s.state['browser_seen'] = time.time(); return s
 
 def serve(s):

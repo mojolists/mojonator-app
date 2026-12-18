@@ -122,7 +122,7 @@ Updating a PC: replace `crosslist-sync.exe` (close the window first, start it ag
 - Failure: retried once after 20 min, then a high alert "Relist on Vinted failed: <title>". Not done after 45 min: "Relist on Vinted waiting".
 - Tests: `python tests/test_relist.py path/to/data.json` (and the older tests/test_crosslist.py still pass).
 
-## 0.4.0 - Garage HQ dashboard (2026-12-10)
+## 0.4.0 - Garage HQ dashboard (2026-12-10) - REMOVED in 0.4.7
 On the main PC the program now also builds the Garage HQ dashboard (https://mojolists.com/mojonator-app/hq/) every ~10 minutes, read-only:
 eBay sales / to pack / shipped / your purchases / messages / Best Offers (hourly: listings with watchers, views if the eBay sign-in allows),
 Vinted pickup and "should have arrived" emails from the Gmail inbox, and the Vinted inbox / purchases / offers / notifications that the
@@ -149,3 +149,18 @@ hourly for the dashboard, and reloaded the Vinted page every ~30 minutes. Now:
 - Mojonator Vinted Sync userscript 1.1.0: manual only ("Sync now" / the button), no 30-minute timer.
 - Not verified against real emails: the wording of Vinted's "new message" and purchase emails (the dashboard's mailKinds list shows
   how each recent email was classified).
+
+## 0.4.7 (2026-12-18) - Garage HQ dashboard removed
+The dashboard is gone: the `hq/` page, `hq.py` (data builder, encryption, publishing, "Got it" reads), `tests/test_hq.py`, and the
+dashboard hooks in `crosslist.py` (the build step at the end of each cycle, `GET /hq-link`, `POST /hq`, and the dashboard-only fields
+stored with closet items and helper orders). The program no longer makes the dashboard's eBay calls (messages, Best Offers, active
+listings, pictures) or its wide Gmail read of Vinted emails, and no longer publishes anything.
+- Also gone with it: the phone alerts for the Vinted lost-package / 2-day report windows on purchases. They were built from the
+  dashboard's email read and pointed at the dashboard page.
+- Unchanged: eBay order checks, Vinted sale and shipping-label emails, exact-pair matching, hide / take-one / relist, the backstop,
+  the backup role, every sale alert, the watchdog ping, and all other helper endpoints. `vinted-hider.user.js` (0.5.0) and
+  `vinted-merge.js` are untouched; the helper still sends favorites / views / price with a closet read and the program now drops them.
+- Left behind on a PC that ran 0.4.x, unused: `hq-cache.json`, `hq-vinted.json`, the `hq` entry in `state.json`, and an optional
+  `"hq"` block in `config.json`. All can stay or be deleted.
+- To bring the dashboard back: commit 8a33458 (release crosslist-sync-build-26) is the last version with it.
+- Tests: `python tests/test_crosslist.py path/to/data.json`, `python tests/test_relist.py path/to/data.json`.

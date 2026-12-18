@@ -47,7 +47,7 @@ def make(mode, every=False, backstop=False):
     del sent[:]
     cfg = json.loads(json.dumps(X.DEFAULT_CONFIG)); cfg['mode'] = mode; cfg['github']['local_file'] = data_path
     assert cfg['notify_every_sale'] is True; cfg['notify_every_sale'] = every  # the older tests below run with the 0.3.3 'needed nothing' alerts off
-    s = X.Service(cfg); s.hq.tick = lambda: None; s.ebay = FakeEbay(); s.mail = FakeMail()
+    s = X.Service(cfg); s.ebay = FakeEbay(); s.mail = FakeMail()
     if not backstop: s.backstop = lambda: (0, 0)  # the older tests below run without the 0.3.4 backstop (today's real sales would trigger it)
     assert s.cycle()  # baseline
     return s
@@ -269,7 +269,7 @@ def make4(mode='live'):
     for f in os.listdir(tmp): os.remove(os.path.join(tmp, f))
     del sent[:]
     cfg = json.loads(json.dumps(X.DEFAULT_CONFIG)); cfg['mode'] = mode; cfg['github']['local_file'] = tdata; cfg['notify_every_sale'] = False
-    s = X.Service(cfg); s.hq.tick = lambda: None; s.ebay = FakeEbay(); s.mail = FakeMail(); assert s.cycle(); s.state['browser_seen'] = time.time(); return s
+    s = X.Service(cfg); s.ebay = FakeEbay(); s.mail = FakeMail(); assert s.cycle(); s.state['browser_seen'] = time.time(); return s
 code = lambda r: X.PHOTO_RE.search(r['vintedPhotos'][0]).group(1)
 
 # 1. a 3-item bundle: the email shows item 1 only; the helper reports the order -> all 3 off eBay, each said once
