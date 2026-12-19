@@ -1,6 +1,6 @@
 /* MOJO VINTED RUNNER v1 — saved 2026-11-07 (the low-token eBay -> Vinted listing route, proven 2026-11-06/07).
    Runs inside Doug's signed-in vinted.com tab (his Chrome). Posts straight to Vinted's own API — no clicking
-   through the form — one listing per minute, and keeps its progress in localStorage so a run survives the
+   through the form — a random gap between listings (v5: never a fixed gap), and keeps its progress in localStorage so a run survives the
    tool call that started it and can be resumed.
 
    LOAD (one call):  inject this file's text into the vinted.com tab (or let the userscript @require it).
@@ -16,10 +16,15 @@
            media:'CD'|'DVD'|'Blu-ray'|'Cassette', catalogId:3039 (optional override), photos:['https://i.ebayimg.com/…'] }
    Rules baked in (Doug's standing rules for Vinted runs):
      - photos in the order given — put the FRONT cover first; every photo is padded to a 3:4 portrait frame (never trimmed)
-     - conditions (Doug 2026-11-14): like new -> New without tags (1); very good -> Very good (2); good -> Good (3); sealed/new -> New with tags (6)
+     - conditions (Doug 2026-11-21, supersedes 2026-11-14): like new -> Very good (2); very good -> Very good (2); good -> Good (3);
+       sealed/new -> New with tags (6). "New without tags" (1) is used ONLY when a job says 'new without tags' in so many words,
+       which is for the single items Doug names before a run - never for a plain Like New.
      - the eBay SKU is appended to the end of every title as " - SKU" (Vinted has no SKU field; he reads it
        off the sale when printing the label). Rule from 2026-11-08, new listings only — existing ones untouched
-     - package size Small (1); price rounded to the nearest whole dollar (always, Dec 6 2026); at most one listing per minute (default 60 s)
+     - package size Small (1); price rounded to the nearest whole dollar (always, Dec 6 2026)
+     - pacing (Doug 2026-11-21 / 2026-12-13 "randomize ... time between each"): the wait after every listing is drawn at random,
+       default 3 to 7 minutes (his Dec 14 "3 to 7 minutes is better"); start(jobs,{gapMinSec,gapMaxSec}) sets another range for a
+       run, but a fixed or near-fixed gap (range under 60 s) or a gap under 60 s is REFUSED - check with Doug first
      - results: localStorage '__vrun' {done:[{e,v,n}],errors:[…]} (read by the Mojonator Vinted Sync userscript)
        and '__mojo_vinted_log' [{vintedId, ebayItemId, title, price, listedAt}] — the sync links each new
        listing to its Mojonator item by eBay item number within a minute (decision 4: written at list time).
@@ -33,8 +38,27 @@
 (function () {
   'use strict';
   var CATALOG = { CD: 3039 };            // DVD / Blu-ray / Cassette: capture once with captureCatalog(), then add here
-  var COND = { 'new': 6, 'new with tags': 6, 'sealed': 6, 'new without tags': 1, 'like new': 1, 'very good': 2, 'good': 3 };  // 1 = New without tags (Doug 2026-11-14: Like New -> NWOT)
-  var PACE_MS = 60000;
+  var COND = { 'new': 6, 'new with tags': 6, 'sealed': 6, 'new without tags': 1, 'like new': 2, 'very good': 2, 'good': 3 };  // Like New -> Very good (Doug 2026-11-21); 1 = New without tags only when a job names it
+  /* v5 pacing: no fixed gap anywhere. Each wait is a random whole number of seconds inside the run's range. */
+  var GAP_DEFAULT = { min: 180, max: 420 }, GAP_FLOOR = 60, GAP_SPREAD = 60;
+  function paceOf(opts) {
+    var has = opts && (opts.gapMinSec != null || opts.gapMaxSec != null);
+    if (!has) return { min: GAP_DEFAULT.min, max: GAP_DEFAULT.max };
+    var mn = Number(opts.gapMinSec), mx = Number(opts.gapMaxSec);
+    if (!isFinite(mn) || !isFinite(mx)) return { error: 'give both gapMinSec and gapMaxSec, or neither' };
+    if (mn < GAP_FLOOR) return { error: 'gap under ' + GAP_FLOOR + ' s' };
+    if (mx - mn < GAP_SPREAD) return { error: 'that is a fixed gap (range under ' + GAP_SPREAD + ' s) - gaps must be random; check with Doug before a fixed pace' };
+    return { min: Math.round(mn), max: Math.round(mx) };
+  }
+  function nextGapMs(st) {
+    var p = (st && st.pace && st.pace.max - st.pace.min >= GAP_SPREAD && st.pace.min >= GAP_FLOOR) ? st.pace : GAP_DEFAULT;
+    return (p.min + Math.floor(Math.random() * (p.max - p.min + 1))) * 1000;
+  }
+  function waitThenStep() {
+    var st = load(RUN_KEY, null), ms = nextGapMs(st);
+    if (st) { st.gaps = (st.gaps || []).concat(Math.round(ms / 1000)).slice(-200); st.nextAt = new Date(Date.now() + ms).toISOString(); saveK(RUN_KEY, st); }
+    timer = setTimeout(step, ms);
+  }
   var RUN_KEY = '__vrun', LOG_KEY = '__mojo_vinted_log', CAP_KEY = '__vcap';
   var timer = null;
 
@@ -109,14 +133,14 @@
       var s2 = load(RUN_KEY, st); s2.done = s2.done || []; s2.done.push({ e: jobKey(job), v: res.id, n: res.n }); s2.current = null; saveK(RUN_KEY, s2);
       if (job.vintedOnly) { var vl = load('__mojo_vinted_only_log', []); vl.push({ vintedId: String(res.id), draftId: String(job.draftId), sku: job.sku, upc: job.upc || '', title: job.title, price: Number(job.price), listedAt: new Date().toISOString() }); saveK('__mojo_vinted_only_log', vl); }
       else { var lg = load(LOG_KEY, []); lg.push({ vintedId: String(res.id), ebayItemId: String(job.ebayItemId), title: job.title, price: Number(job.price), listedAt: new Date().toISOString() }); saveK(LOG_KEY, lg); }
-      timer = setTimeout(step, PACE_MS);
+      waitThenStep();
     }).catch(function (e) {
       var s2 = load(RUN_KEY, st); s2.errors = s2.errors || []; s2.current = null;
       var fatal = /check page|not JSON|401|403|429/.test(e.message);
       s2.errors.push({ e: jobKey(job), title: job.title, msg: e.message, fatal: fatal });
       if (fatal) { s2.stopped = 'stopped on: ' + e.message + ' — clear Vinted\'s check, then MojoVintedRunner.resume()'; s2.errors.pop(); s2.lastError = e.message; }
       saveK(RUN_KEY, s2);
-      if (!fatal) timer = setTimeout(step, PACE_MS);
+      if (!fatal) waitThenStep();
     });
   }
 
@@ -125,11 +149,13 @@
   function jobKey(j) { return j.ebayItemId ? String(j.ebayItemId) : (j.vintedOnly && j.draftId ? 'draft:' + j.draftId : ''); }
 
   var api = {
-    version: 'v4',
+    version: 'v5',
     /* Start a run. Jobs already done in the current __vrun are skipped, so calling start() again with the
        same list resumes. Pass {fresh:true} to begin a new run (the old __vrun is kept under __vrun_prev). */
     start: function (jobs, opts) {
       opts = opts || {};
+      var pace = paceOf(opts);
+      if (pace.error) return { refused: true, reason: 'Run not started: ' + pace.error, jobs: [] };
       /* GUARD (2026-11-14, after an MC Hammer cassette that had already sold on eBay was listed here and sold again):
          nothing is listed unless every job proves (1) eBay still has a copy to sell and (2) its photos were looked at.
          ebayQty      = eBay's "Available quantity" for the listing, read at pick time (Mojonator item.quantity or
@@ -143,9 +169,10 @@
       if (opts.fresh || !st || st.finished || !Array.isArray(st.jobs)) { if (st) saveK(RUN_KEY + '_prev', st); st = { started: new Date().toISOString(), jobs: [], done: [], errors: [] }; }
       var have = {}; st.jobs.forEach(function (j) { have[jobKey(j)] = 1; });
       (jobs || []).forEach(function (j) { if (!have[jobKey(j)]) st.jobs.push(j); });
-      delete st.stopped; delete st.finished; saveK(RUN_KEY, st);
+      st.pace = pace; delete st.stopped; delete st.finished; delete st.nextAt; saveK(RUN_KEY, st);
       clearTimeout(timer); step();
-      return { queued: st.jobs.length, done: st.done.length, etaMin: Math.max(0, st.jobs.length - st.done.length - st.errors.length) * PACE_MS / 60000 };
+      var leftN = Math.max(0, st.jobs.length - st.done.length - st.errors.length);
+      return { queued: st.jobs.length, done: st.done.length, gapSec: [pace.min, pace.max], etaMin: Math.round(Math.max(0, leftN - 1) * (pace.min + pace.max) / 2 / 60) };
     },
     resume: function () { var st = load(RUN_KEY, null); if (!st) return 'nothing to resume'; delete st.stopped; saveK(RUN_KEY, st); clearTimeout(timer); step(); return 'resumed'; },
     stop: function () { clearTimeout(timer); var st = load(RUN_KEY, null); if (st) { st.stopped = 'stopped by hand'; saveK(RUN_KEY, st); } return 'stopped'; },
@@ -155,6 +182,7 @@
       var jobs = st.jobs || [], done = st.done || [], errs = st.errors || [];
       var left = Math.max(0, jobs.length - done.length - errs.length);
       return { started: st.started, finished: st.finished || null, stopped: st.stopped || null, left: left, current: st.current || null,
+        gapSec: st.pace ? [st.pace.min, st.pace.max] : null, gaps: st.gaps || [], nextAt: (!st.finished && !st.stopped && st.nextAt) || null,
         done: done.map(function (d) { return d.e + '>' + d.v; }), errors: errs.map(function (e) { return e.e + ': ' + e.msg; }) };
     },
     /* After a run: duplicate active titles on the profile (Doug asked for this after every run). */
