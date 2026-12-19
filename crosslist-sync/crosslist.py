@@ -21,7 +21,7 @@ Python standard library only.  Settings: config.json beside the program.
   crosslist-sync            run the service
   crosslist-sync --test     check every connection once, replay the last 7 days, change nothing
 """
-import base64, csv, email, email.policy, html, imaplib, json, os, re, smtplib, ssl, sys, threading, time, traceback
+import base64, calendar, csv, email, email.policy, html, imaplib, json, os, re, smtplib, ssl, sys, threading, time, traceback
 import urllib.error, urllib.parse, urllib.request
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -56,6 +56,8 @@ DEFAULT_CONFIG = {
     'notify_every_sale': True,             # 0.3.3: also say so when a sale needed nothing (item is on one site only)
     'relist_on_vinted': True,              # 0.3.6: a Vinted sale with copies still on eBay puts a copy straight back up on Vinted
     'relist_delay_minutes': 5,             # 0.3.6: wait this long after the sale before relisting
+    'ebay_sync_kick_minutes': 50,          # 0.4.8: main PC starts Mojonator's eBay sync on GitHub when the last one is older than this (0 = never)
+    'ebay_sync_workflow': 'ebay-sync.yml',
 }
 
 PHOTO_RE = re.compile(r'images\d*\.vinted\.net/t[a-z]*/(\d+_[0-9a-fA-F]+_[A-Za-z0-9]+)/')
@@ -174,11 +176,12 @@ class Links:
         self.cfg, self.state = cfg, state
         self.by_ebay, self.by_photo, self.by_title, self.by_vinted, self.count = {}, {}, {}, {}, 0
         self.live, self.sku_of, self.items_seen, self.nophoto = [], {}, 0, set()
+        self.last_sync = None  # 0.4.8: when Mojonator's eBay sync last wrote data.json (epoch seconds)
 
     def refresh(self):
         g = self.cfg['github']
         if g.get('local_file'):  # testing: read a local copy of data.json
-            self.build(load_json(g['local_file'], {}).get('items', [])); return
+            d = load_json(g['local_file'], {}); self.last_sync = parse_iso(d.get('lastSync')); self.build(d.get('items', [])); return
         h = {'Accept': 'application/vnd.github.raw', 'User-Agent': 'mojo-crosslist-sync'}
         if g.get('token'): h['Authorization'] = 'Bearer ' + g['token']
         etag = self.state.get('data_etag')
@@ -192,6 +195,7 @@ class Links:
             if e.code != 304: raise
             data = load_json(CACHE_FILE, None)
             if data is None: self.state['data_etag'] = ''; raise RuntimeError('Mojonator cache missing')
+        self.last_sync = parse_iso(data.get('lastSync'))
         self.build(data.get('items', []))
 
     def build(self, items):
@@ -256,6 +260,12 @@ class Links:
         for c in codes:
             for r in self.by_photo.get(c, []): recs[r['id']] = r
         return list(recs.values())
+
+
+def parse_iso(s):
+    """'2026-12-19T00:54:37.141Z' -> epoch seconds, or None."""
+    try: return calendar.timegm(time.strptime(str(s)[:19], '%Y-%m-%dT%H:%M:%S'))
+    except Exception: return None
 
 
 def norm_title(s): return re.sub(r'\s+', ' ', html.unescape(s or '')).strip().lower()
@@ -952,6 +962,39 @@ class Service:
             self.alerts.send('Vinted browser on the %s is not answering' % self.pc, 'The Chrome helper on the %s has not checked in for %s. Open Chrome there on vinted.com and make sure you are signed in.%s' % (self.pc, 'over 20 minutes' if seen else 'yet (never seen)', (' %d Vinted listing(s) are waiting to be checked.' % waiting) if waiting else ''),
                              key='browser', high=not self.backup or bool(waiting), repeat_hours=24 if self.backup and not waiting else 6)
 
+    # ---- 0.4.8 (Doug's rule: Mojonator's eBay sync runs every hour).  The sync is scheduled on GitHub at :17 and :47, but GitHub's
+    #      scheduler skips most of those runs for this repo (Dec 14-18 2026: 1.7 to 12.7 hours apart, typically about 4; the runs
+    #      that do start take 30 s and succeed).  So the main PC, which is always on, asks GitHub to run it: when the last sync is
+    #      older than ebay_sync_kick_minutes, once, and only between :13 and :24 - inside the :12-:30 window the Vinted helpers
+    #      already keep clear for the sync's commit.  No eBay or Vinted request is made here; it is one call to GitHub.
+    #      Needs the GitHub token in config.json to allow Actions (read and write) on the repo; if GitHub refuses, Doug is told
+    #      once a week and nothing else changes (GitHub's own schedule keeps running as before).
+    def kick_ebay_sync(self, minute=None):
+        mins = float(self.cfg.get('ebay_sync_kick_minutes', 50) or 0)
+        g = self.cfg.get('github', {})
+        if self.dry or self.backup or not self.live or mins <= 0 or not g.get('token') or not g.get('repo') or g.get('local_file'): return 'off'
+        if self.links.last_sync is None: return 'unknown'
+        age = now() - self.links.last_sync
+        if age < mins * 60: return 'fresh'
+        minute = time.gmtime().tm_min if minute is None else minute
+        if not 13 <= minute <= 24: return 'wait'
+        if now() - (self.state.get('sync_kick_at') or 0) < 30 * 60 or now() < (self.state.get('sync_kick_off_until') or 0): return 'recent'
+        self.state['sync_kick_at'] = now()
+        url = 'https://api.github.com/repos/%s/actions/workflows/%s/dispatches' % (g['repo'], self.cfg.get('ebay_sync_workflow') or 'ebay-sync.yml')
+        try:
+            http(url, data=json.dumps({'ref': 'main'}).encode(), method='POST', timeout=30,
+                 headers={'Authorization': 'Bearer ' + g['token'], 'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json', 'User-Agent': 'mojo-crosslist-sync'})
+            log('eBay sync started on GitHub (the last one was %d min ago)' % (age / 60)); return 'kicked'
+        except urllib.error.HTTPError as e:
+            log('eBay sync could not be started on GitHub: HTTP %s' % e.code)
+            if e.code in (401, 403, 404):
+                self.state['sync_kick_off_until'] = now() + 24 * 3600  # not allowed: try again tomorrow, not every cycle
+                self.alerts.send('eBay sync could not be started from the %s' % self.pc, 'Mojonator\'s last eBay sync was %d min ago and GitHub refused the start request (%s). The GitHub token in config.json needs the Actions permission (read and write) on %s. Until then the sync only runs when GitHub\'s own schedule fires.' % (age / 60, e.code, g['repo']),
+                                 key='synckick', repeat_hours=24 * 7)
+            return 'refused'
+        except Exception as e:
+            log('eBay sync could not be started on GitHub: %s' % e); return 'failed'
+
     def cycle(self):
         ok = True; first = not self.state.get('baselined')
         steps = [('Mojonator links', lambda: (self.links.refresh(), self.new_pairs_check())),
@@ -977,6 +1020,8 @@ class Service:
             log('baseline done: existing orders and emails recorded; watching for new sales from now on (%d linked Vinted records)' % self.links.count)
         try: self.check_queue()
         except Exception as e: log('queue check failed: %s' % e)
+        try: self.kick_ebay_sync()
+        except Exception as e: log('eBay sync start check failed: %s' % e)
         self.state['last_cycle'] = now(); self.state['last_ok'] = ok
         self.save()
         url = self.cfg.get('healthcheck_url')

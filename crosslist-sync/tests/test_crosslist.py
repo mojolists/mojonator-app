@@ -405,4 +405,31 @@ s = make4(); s.ebay.orders = one_order('990000000002', '48-4'); s.cycle(); asser
 # h. a failed delete says Delete, never Hide
 post(s, {'vintedId': '99000002', 'ok': False, 'detail': 'still on Vinted after delete'}); assert sent[-1][0].startswith('Delete on Vinted: ') and 'Hide' not in sent[-1][1], sent
 print('0.4.8 exact pairs only + delete not hide ok')
+
+# ---- 0.4.8: the main PC starts Mojonator's eBay sync on GitHub when the last one is over 50 minutes old (GitHub skips most scheduled runs)
+import urllib.error
+calls = []
+real_http = X.http
+def fake_http(url, data=None, headers=None, method=None, timeout=30):
+    calls.append((method, url, json.loads(data.decode()) if data else None, (headers or {}).get('Authorization'))); return 204, {}, b''
+X.http = fake_http
+def kicker(age_min, **cfg):
+    s = make4(); assert s.kick_ebay_sync(minute=15) == 'off', 'no token / test file: never calls GitHub'
+    s.cfg['github'] = {'token': 'made-up-token', 'repo': 'mojolists/mojonator'}; s.cfg.update(cfg)
+    s.links.last_sync = None if age_min is None else time.time() - age_min * 60; del calls[:]; return s
+s = kicker(20); assert s.kick_ebay_sync(minute=15) == 'fresh' and not calls
+s = kicker(70); assert s.kick_ebay_sync(minute=40) == 'wait' and s.kick_ebay_sync(minute=5) == 'wait' and not calls, 'only between :13 and :24'
+assert s.kick_ebay_sync(minute=15) == 'kicked' and calls == [('POST', 'https://api.github.com/repos/mojolists/mojonator/actions/workflows/ebay-sync.yml/dispatches', {'ref': 'main'}, 'Bearer made-up-token')], calls
+assert s.kick_ebay_sync(minute=16) == 'recent' and len(calls) == 1, 'one start request, not one per cycle'
+s = kicker(None); assert s.kick_ebay_sync(minute=15) == 'unknown' and not calls
+s = kicker(70, ebay_sync_kick_minutes=0); assert s.kick_ebay_sync(minute=15) == 'off' and not calls
+s = kicker(70); s.cfg['role'] = 'backup'; assert s.kick_ebay_sync(minute=15) == 'off' and not calls, 'the backup PC never starts it'
+s = kicker(70); s.cfg['mode'] = 'watch'; assert s.kick_ebay_sync(minute=15) == 'off' and not calls
+def refuse(url, data=None, headers=None, method=None, timeout=30): calls.append(url); raise urllib.error.HTTPError(url, 403, 'Forbidden', {}, None)
+X.http = refuse
+s = kicker(70); assert s.kick_ebay_sync(minute=15) == 'refused' and len(sent) == 1 and sent[0][0].startswith('eBay sync could not be started') and 'Actions permission' in sent[0][1], sent
+s.state['sync_kick_at'] = 0; assert s.kick_ebay_sync(minute=15) == 'recent' and len(calls) == 1, 'a refusal is not retried every cycle'
+X.http = real_http
+assert X.parse_iso('2026-12-19T00:54:37.141Z') == 1797641677 and X.parse_iso(None) is None and X.parse_iso('junk') is None
+print('0.4.8 eBay sync start ok')
 print('0.3.4 ALL PASS')

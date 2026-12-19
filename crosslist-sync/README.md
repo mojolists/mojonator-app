@@ -179,3 +179,9 @@ listings, pictures) or its wide Gmail read of Vinted emails, and no longer publi
   raises "Vinted helper is out of date"; helper 0.5.1 with program 0.4.6 works too (its alert text still says "hidden").
 - Tests (no Vinted, no eBay, made-up items): `python3 tests/test_crosslist.py <data.json>`, `python3 tests/test_relist.py <data.json>`,
   `node tests/helper-takedown.test.js`.
+- **eBay sync every hour (0.4.8).** Mojonator's eBay sync is scheduled on GitHub at :17 and :47, but GitHub skips most
+  scheduled runs for that repo (Dec 14-18: 1.7 to 12.7 hours apart). The main PC now asks GitHub to run it
+  (`POST .../actions/workflows/ebay-sync.yml/dispatches`) when `lastSync` in data.json is older than
+  `ebay_sync_kick_minutes` (default 50; 0 = off), once, and only between :13 and :24. The token in config.json needs the
+  **Actions: read and write** permission on mojolists/mojonator for this; without it GitHub answers 403, Doug gets one
+  alert a week, and nothing else changes. Live mode, main role only.
