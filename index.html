@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Mojonator — Reseller Insights</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-<script src="vinted-merge.js?v=144"></script><!-- MOJO_B132_VINTED -->
+<script src="vinted-merge.js?v=146"></script><!-- MOJO_B132_VINTED -->
 <style>
   :root{
     --green:#16a34a; --green-dark:#15803d; --green-light:#dcfce7; --green-soft:#f0fdf4;
@@ -217,7 +217,7 @@
       <a data-view="settings"><span class="ic">⚙</span> Settings</a>
       <a id="calcNav"><span class="ic">%</span> Price calc</a>
     </nav>
-    <div class="side-foot">Mojonator v1.0 (b139)<br><span id="syncFoot">Local · GitHub-sync ready</span></div>
+    <div class="side-foot">Mojonator v1.0 (b146)<br><span id="syncFoot">Local · GitHub-sync ready</span></div>
   </aside>
 
   <!-- Main -->
@@ -1627,17 +1627,16 @@ function vValidSnap(o){ return o && Array.isArray(o.wardrobe) ? Object.assign({o
 function vLoadPaste(){ try{ const o=vValidSnap(JSON.parse(document.getElementById('vPaste').value)); if(!o) throw new Error('no "wardrobe" list'); STATE.vimport=o; render(); }catch(e){ alert('That is not a Vinted export: '+e.message); } }
 function vPreviewImport(){
   const clone=structuredCloneSafe({settings:{},items:DATA.items});
-  const r=MojoVinted.merge(clone,STATE.vimport,{by:'preview'});
-  document.getElementById('vPreview').innerHTML=`<div style="margin-top:10px;font-size:13px">Would link <strong>${r.runnerLinked+r.autoLinked.length}</strong> (${r.runnerLinked} by listing-runner record, ${r.autoLinked.length} by title), put <strong>${r.pending.length}</strong> in the confirm queue, update ${r.updated}, record ${r.newSales.length} new sale(s), mark ${r.removed} as removed from Vinted.
-    <details style="margin-top:6px"><summary>Auto-links</summary>${r.autoLinked.map(a=>`<div>${esc(a.title)} → ${esc(a.to)} <span class="muted">(${esc(a.sku||'no SKU')})</span></div>`).join('')||'none'}</details>
-    <details><summary>To confirm</summary>${r.pending.map(a=>`<div>${esc(a.title)} <span class="why">${esc(a.why)}</span></div>`).join('')||'none'}</details></div>`;
+  const r=MojoVinted.syncAll(clone,structuredCloneSafe(STATE.vimport),{by:'preview',autoMatch:false}); /* MOJO_B146_NOTITLE: the paste-in / bookmarklet import never links by title */
+  document.getElementById('vPreview').innerHTML=`<div style="margin-top:10px;font-size:13px">Would link <strong>${r.runnerLinked}</strong> by listing-run record (exact eBay item number and Vinted id; never by title), put <strong>${r.pending.length}</strong> in the confirm queue, update ${r.updated}, record ${r.newSales.length} new sale(s), mark ${r.removed} as removed from Vinted.
+    <details style="margin-top:6px"><summary>To confirm</summary>${r.pending.map(a=>`<div>${esc(a.title)} <span class="why">${esc(a.why)}</span></div>`).join('')||'none'}</details></div>`;
 }
 async function vApplyImport(){
   if(DATA.settings.ghToken) await pullFromGitHub(true);
-  const r=MojoVinted.merge(DATA,STATE.vimport,{by:'app import'});
+  const r=MojoVinted.syncAll(DATA,STATE.vimport,{by:'app import',autoMatch:false}); /* MOJO_B146_NOTITLE */
   STATE.vimport=null; save(); render();
   const ok=DATA.settings.ghToken? await pushToGitHub({silent:true,message:'Vinted import'}) : false;
-  alert(`Vinted import applied: ${r.runnerLinked+r.autoLinked.length} linked, ${r.pending.length} to confirm, ${r.newSales.length} new sale(s).`+(ok?' Saved to GitHub.':' Not saved to GitHub — Push from Settings.'));
+  alert(`Vinted import applied: ${r.runnerLinked} linked by exact id, ${r.pending.length} to confirm, ${r.newSales.length} new sale(s).`+(ok?' Saved to GitHub.':' Not saved to GitHub — Push from Settings.'));
 }
 /* #vimport=<json> — sent here by the bookmarklet */
 (function(){
