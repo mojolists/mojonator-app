@@ -96,7 +96,7 @@ s.cycle(); assert len(sent) == 1, 'said once only'
 del sent[:]
 # hide not confirmed for 31 min -> alert once
 s.state['queue'][0]['queued'] -= 31 * 60; s.state['browser_seen'] = time.time(); s.check_queue(); s.check_queue()
-assert len(sent) == 1 and sent[0][0].startswith('Hide on Vinted')
+assert len(sent) == 1 and sent[0][0].startswith('Delete on Vinted')
 # 0.3.2: notify_success off -> a handled sale is quiet again
 q = make('live'); q.cfg['notify_success'] = False; q.state['browser_seen'] = time.time()
 q.mail.raws = [vinted_mail('<n2q@v>', B['title'], X.PHOTO_RE.search(B['vintedPhotos'][0]).group(1))]; q.cycle(); assert q.ebay.zeroed and not sent, sent
@@ -151,7 +151,7 @@ b = makeb(); b.ebay.orders = X.parse_orders(ORDERS_XML % A['ebayItemId']); b.cyc
 age(b, 21); b.state['browser_seen'] = time.time(); b.cycle(); assert [q['vintedId'] for q in b.state['queue']] == [str(A['vintedId'])] and not sent
 # ... and a hide the browser has not confirmed does not raise the per-item alert on the backup
 b.state['queue'][0]['queued'] -= 40 * 60; b.check_queue(); assert not sent, sent
-# browser replies through the local endpoint: already hidden -> quiet; had to hide -> BACKUP alert
+# browser replies through the local endpoint: already off sale -> quiet; had to delete it -> BACKUP alert
 import threading, urllib.request
 from http.server import ThreadingHTTPServer
 def post(b, body):
@@ -164,8 +164,8 @@ b = makeb(); b.ebay.orders = X.parse_orders(ORDERS_XML % A['ebayItemId']); b.cyc
 phone.add('Sold on eBay, off Vinted: ' + X.html.unescape(A['title'])[:45]); post(b, {'vintedId': str(A['vintedId']), 'ok': True, 'acted': False, 'detail': 'hidden'}); assert not sent, sent
 phone.clear()
 b = makeb(); b.ebay.orders = X.parse_orders(ORDERS_XML % A['ebayItemId']); b.cycle(); age(b, 21); b.cycle()
-post(b, {'vintedId': str(A['vintedId']), 'ok': True, 'acted': True, 'detail': 'hidden'})
-assert len(sent) == 1 and sent[0][0].startswith('BACKUP hid it on Vinted'), sent
+post(b, {'vintedId': str(A['vintedId']), 'ok': True, 'acted': True, 'deleted': True, 'detail': 'deleted'})  # 0.4.8: the helper deletes
+assert len(sent) == 1 and sent[0][0].startswith('BACKUP deleted it on Vinted'), sent
 # unknown Vinted listing: backup stays quiet when the main PC already alerted, speaks up when it did not
 b = makeb(); b.mail.raws = [vinted_mail('<b4@v>', 'Some brand new listing', '01_00abc_ZZZZZZZZZZZZZZZZZZZZZZZZ')]
 phone.add('Check Vinted sale: Some brand new listing'); b.cycle(); age(b, 21); b.cycle(); assert not sent, sent
@@ -354,4 +354,55 @@ s.mail.raws = [vinted_mail('<bk1@v>', 'Nothing linked to this', None)]; s.check_
 assert not s.state.get('want_sync'), s.state.get('want_sync')
 print('0.4.6 event-only closet reads ok')
 os.remove(tdata)
+
+# ---------------------------------------------------------------- 0.4.8 (2026-12-18): Doug's rules on every path
+# Rule 2026-11-17: only an EXACT eBay item number <-> Vinted id pair is ever acted on.  Rule 2026-12-04: off sale on Vinted = deleted, never hidden.
+data = json.load(open(data_path)); its = data['items']
+for i in its:
+    if i.get('vintedStatus') == 'sold': i['saleDate'] = '2026-01-01'
+cnt = {}
+for i in its:
+    if i.get('vintedId'): cnt[X.norm_title(X.html.unescape(i.get('title') or ''))] = cnt.get(X.norm_title(X.html.unescape(i.get('title') or '')), 0) + 1
+uniq = [i for i in its if i.get('vintedId') and i.get('ebayItemId') and i.get('vintedStatus') == 'active' and i.get('status') == 'listed' and i.get('vintedMatch') == 'runner' and i.get('vintedPhotos')
+        and cnt[X.norm_title(X.html.unescape(i['title']))] == 1]
+U1, U2, U3 = uniq[:3]
+# made-up records: a title-only link that LOOKS marked (crossStatus both), and a pair an older helper left hidden
+FAKE_T = {'id': 'fake-title-only', 'title': 'Made Up Band Zebra Songs CD 1999', 'status': 'listed', 'account': 'V', 'ebayItemId': '990000000001', 'vintedId': '99000001', 'vintedStatus': 'active',
+          'vintedMatch': 'auto', 'crossStatus': 'both', 'vintedPhotos': ['https://images1.vinted.net/t/07_0face_FakeTitleOnlyCodeAAAAAAAA/f800/1.jpeg'], 'location': 'ZZ9', 'sku': 'ZZ9'}
+FAKE_H = {'id': 'fake-hidden', 'title': 'Made Up Band Hidden Tape Cassette 1988', 'status': 'listed', 'account': 'V', 'ebayItemId': '990000000002', 'vintedId': '99000002', 'vintedStatus': 'hidden',
+          'vintedMatch': 'runner', 'crossStatus': 'both', 'vintedPhotos': [], 'location': 'ZZ8', 'sku': 'ZZ8'}
+its.extend([FAKE_T, FAKE_H]); write_data()
+one_order = lambda iid, oid='48-1': [(oid, '2026-12-18T10:00:00.000Z', [(str(iid), 'x')])]
+
+# a. a link made by title is never 'exact', whatever crossStatus says
+s = make4(); assert s.links.for_ebay_item('990000000001')[0]['exact'] is False and s.links.for_ebay_item('990000000002')[0]['exact'] is True
+assert all(r['exact'] for r in s.links.for_ebay_item(U1['ebayItemId']))
+# b. eBay order for a title-only link -> nothing queued for Vinted, one alert, said once
+s.ebay.orders = one_order('990000000001'); s.cycle()
+assert not s.state['queue'] and len(sent) == 1 and sent[0][0].startswith('Sold on eBay - on Vinted too?') and 'title only' in sent[0][1], sent
+s.cycle(); assert len(sent) == 1 and not s.state['queue']
+# c. Vinted sale email (photo recognized) for a title-only link -> eBay untouched, one alert
+s = make4(); s.mail.raws = [vinted_mail('<t48c@v>', FAKE_T['title'], '07_0face_FakeTitleOnlyCodeAAAAAAAA')]; s.cycle()
+assert not s.ebay.zeroed and not getattr(s.ebay, 'took', []) and len(sent) == 1 and sent[0][0].startswith('Sold on Vinted - on eBay too?') and 'title only' in sent[0][1], sent
+# d. Vinted sale email whose photo is NOT recognized, title identical to one marked pair -> NOT acted on by title (0.4.7 did) ...
+s = make4(); s.mail.raws = [vinted_mail('<t48d@v>', X.html.unescape(U1['title']), '09_0abcd_PhotoNobodyKnowsAAAAAAAAAA')]; s.cycle()
+assert not s.ebay.zeroed and len(sent) == 1 and sent[0][0].startswith('Sold on Vinted - on eBay too?') and 'not recognized' in sent[0][1] and str(U1['ebayItemId']) in sent[0][1], sent
+assert s.state.get('want_sync'), 'the sale email asks for one closet read'
+# ... and once the closet read shows that exact listing sold, it comes off eBay by its id
+del sent[:]
+X.save_json(X.WARD_FILE, {'at': X.iso(), 'items': [{'id': str(U1['vintedId']), 'title': U1['title'], 'closed': True, 'closing': 'sold', 'hidden': False, 'url': '', 'codes': []}]})
+s.cycle(); assert s.ebay.zeroed == [str(U1['ebayItemId'])] and len(sent) == 1 and sent[0][0].startswith('Sold on Vinted, off eBay: '), (s.ebay.zeroed, sent)
+# e. an exact pair still acts at once on both sides
+s = make4(); s.mail.raws = [vinted_mail('<t48e@v>', U2['title'], code(U2))]; s.cycle(); assert s.ebay.zeroed == [str(U2['ebayItemId'])]
+s = make4(); s.ebay.orders = one_order(U3['ebayItemId'], '48-2'); s.cycle(); assert [q['vintedId'] for q in s.state['queue']] == [str(U3['vintedId'])] and not sent, sent
+# f. the helper reports a DELETE -> the alert says deleted; an old helper that only hid it is called out
+post(s, {'vintedId': str(U3['vintedId']), 'ok': True, 'acted': True, 'deleted': True, 'detail': 'deleted'})
+assert s.state['queue'][0]['done'] and len(sent) == 1 and sent[0][0].startswith('Sold on eBay, off Vinted: ') and 'deleted and checked' in sent[0][1], sent
+s = make4(); s.ebay.orders = one_order(U3['ebayItemId'], '48-3'); s.cycle(); post(s, {'vintedId': str(U3['vintedId']), 'ok': True, 'acted': True, 'detail': 'hidden'})
+assert any(t[0].startswith('Vinted helper is out of date') for t in sent) and any('hidden and checked' in t[1] for t in sent), sent
+# g. a Vinted listing an older helper left hidden is queued for delete when its eBay copy sells (0.4.7: 'already hidden, nothing to do')
+s = make4(); s.ebay.orders = one_order('990000000002', '48-4'); s.cycle(); assert [q['vintedId'] for q in s.state['queue']] == ['99000002'], s.state['queue']
+# h. a failed delete says Delete, never Hide
+post(s, {'vintedId': '99000002', 'ok': False, 'detail': 'still on Vinted after delete'}); assert sent[-1][0].startswith('Delete on Vinted: ') and 'Hide' not in sent[-1][1], sent
+print('0.4.8 exact pairs only + delete not hide ok')
 print('0.3.4 ALL PASS')

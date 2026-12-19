@@ -164,3 +164,18 @@ listings, pictures) or its wide Gmail read of Vinted emails, and no longer publi
   `"hq"` block in `config.json`. All can stay or be deleted.
 - To bring the dashboard back: commit 8a33458 (release crosslist-sync-build-26) is the last version with it.
 - Tests: `python tests/test_crosslist.py path/to/data.json`, `python tests/test_relist.py path/to/data.json`.
+
+## 0.4.8 + helper 0.5.1 (2026-12-18) - Doug's rules built in
+
+- **Exact pairs on every path.** An eBay order, a Vinted sale email and the backstop all act ONLY on an exact eBay item
+  number <-> Vinted id pair (`vintedMatch` `runner` or `confirmed`; a `crossStatus` alone no longer counts). A record linked
+  by title (`auto`) gets one high alert ("Sold on eBay - on Vinted too?" / "Sold on Vinted - on eBay too?") and nothing changes.
+- **No title fallback for sale emails.** When the photo in a Vinted sale email is not recognized, the program no longer
+  acts on a single title match. It alerts, and the closet read it already asks for settles it by the listing id (backstop).
+- **Delete, never hide.** After an eBay sale the helper deletes the Vinted listing (`POST /api/v2/items/{id}/delete`),
+  checks its edit form answers 404, and reports `deleted: true`. A listing already sold on Vinted is never deleted.
+  A listing an older helper left hidden is deleted too. No hide request is sent. If the delete fails the alert says
+  "Delete on Vinted" and the helper tries again on its next check-in. Program 0.4.8 with an older helper still works and
+  raises "Vinted helper is out of date"; helper 0.5.1 with program 0.4.6 works too (its alert text still says "hidden").
+- Tests (no Vinted, no eBay, made-up items): `python3 tests/test_crosslist.py <data.json>`, `python3 tests/test_relist.py <data.json>`,
+  `node tests/helper-takedown.test.js`.

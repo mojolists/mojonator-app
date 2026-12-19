@@ -8,7 +8,10 @@ Every few minutes it:
      Only items MARKED as cross-listed in Mojonator are ever changed. A sale of an unmarked item whose title is
      also live on the other site gets an alert naming that listing - never an automatic end/hide (0.3.1).
   4. watch mode: logs and alerts what it WOULD do.  live mode: takes ONE copy off the eBay listing
-     (quantity 1 -> 0, or e.g. 2 -> 1 on a multi-quantity listing - 0.3.5), or queues a Vinted "hide" for the browser helper (vinted-hider.user.js)
+     (quantity 1 -> 0, or e.g. 2 -> 1 on a multi-quantity listing - 0.3.5), or queues the Vinted listing for the browser helper
+     (vinted-hider.user.js 0.5.1) to DELETE - never hide (0.4.8, Doug's rule of 2026-12-04)
+     0.4.8: every path (eBay order, Vinted sale email, backstop) acts ONLY on an exact eBay item number <-> Vinted id pair.
+     An old title-only link, or a sale email whose photo is not recognized, is an alert - never a change.
   5. pings the outside watchdog (healthchecks.io)
 
 A second copy can run on another PC with "role": "backup".  The backup looks at every sale again
@@ -23,7 +26,7 @@ import urllib.error, urllib.parse, urllib.request
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '0.4.7'
+VERSION = '0.4.8'
 BASE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, 'frozen', False) else __file__))
 CONFIG_FILE = os.path.join(BASE, 'config.json')
 STATE_FILE = os.path.join(BASE, 'state.json')
@@ -213,7 +216,9 @@ class Links:
                    'status': it.get('status') or '', 'account': it.get('account') or '',
                    # 0.3.4: an EXACT eBay <-> Vinted pair - made by the listing runner from the eBay item number, confirmed by Doug,
                    # or marked as live on both sites by Mojonator.  Never an old title-only link.
-                   'exact': bool(it.get('ebayItemId')) and (it.get('vintedMatch') in ('runner', 'confirmed') or it.get('crossStatus') in ('both', 'sold-vinted')),
+                   # 0.4.8: how the link was MADE decides, nothing else - 'runner' (the listing run's own id pair, or the helper's relist) or
+                   # 'confirmed' (Doug linked it himself).  A link made by title ('auto') is never exact, whatever crossStatus says.
+                   'exact': bool(it.get('ebayItemId')) and it.get('vintedMatch') in ('runner', 'confirmed'),
                    'saleDate': str(it.get('saleDate') or '')[:10], 'ebayQty': it.get('ebayQty'),
                    # 0.3.6: a Vinted-only copy whose spare copies are on this eBay listing (set by hand / by Claude at Doug's word)
                    'relistTo': str(it.get('relistEbayItemId') or '')}
@@ -542,8 +547,29 @@ class Service:
         head = 'Sold on eBay, not cross-listed: ' if site == 'ebay' else 'Sold on Vinted, not on eBay: '
         self.tell(head + (title or '')[:45], body, click=click, key='seen-%s:%s' % (site, rid))
 
+    # ---- 0.4.8 (Doug 2026-11-17 "a matching title is never proof", enforced on EVERY path 2026-12-18): a record that ties an eBay
+    #      listing to a Vinted listing by title only is never acted on - not from an eBay order, not from a sale email, not from the
+    #      backstop.  One alert per sale names the other listing; Doug decides.
+    def title_only(self, site, rec, ref):
+        key = '%s:%s' % (site, rec['id'])
+        seen = self.state.setdefault('title_only', {})
+        if key in seen: return
+        seen[key] = now()
+        for k in [k for k, v in seen.items() if now() - v > 45 * 86400]: seen.pop(k, None)
+        if site == 'ebay':
+            self.note('  eBay sale: "%s" - linked to Vinted listing %s by title only, NOT changed - alert' % (rec['title'][:60], rec['vintedId']))
+            self.tell('Sold on eBay - on Vinted too? ' + rec['title'][:45], 'Sold on eBay (%s). Mojonator links it to Vinted listing %s by title only, so nothing was changed. Delete it on Vinted only if it is the same item. Location %s.' % (ref, rec['vintedId'], rec['location'] or '?'),
+                      click=rec['vintedUrl'], key='tonly-e:' + rec['id'], high=True)
+        else:
+            self.note('  Vinted sale: "%s" - linked to eBay %s by title only, NOT changed - alert' % (rec['title'][:60], rec['ebayItemId']))
+            self.tell('Sold on Vinted - on eBay too? ' + rec['title'][:45], 'Sold on Vinted. Mojonator links it to eBay listing %s by title only, so nothing was changed. End it only if it is the same item. Location %s.' % (rec['ebayItemId'], rec['location'] or '?'),
+                      click='https://www.ebay.com/itm/' + rec['ebayItemId'], key='tonly-v:' + rec['id'], high=True)
+        self.act('title-only', rec, rec['ebayItemId'], 'alert only (%s sale)' % site)
+
     # ---- an item sold on one site
     def sold_on(self, site, rec, ref):
+        if rec.get('ebayItemId') and rec.get('vintedId') and not rec.get('exact'):
+            return self.title_only(site, rec, ref)
         other = 'vinted' if site == 'ebay' else 'ebay'
         prev = self.state['sold'].get(rec['id'])
         vk = '%s:%s' % (site, rec.get('vintedId') or '')
@@ -559,7 +585,7 @@ class Service:
         else: self.zero_on_ebay(rec)
 
     def hide_on_vinted(self, rec):
-        if rec['vintedStatus'] in ('sold', 'removed', 'hidden'):
+        if rec['vintedStatus'] in ('sold', 'removed'):  # 0.4.8: 'hidden' is no longer enough - off sale means deleted
             self.note('  eBay sale: "%s" - Vinted listing already %s, nothing to do' % (rec['title'][:60], rec['vintedStatus']))
             self.ok_note('ebay', rec['title'], 'Sold on eBay. The Vinted listing was already %s. Location %s.' % (rec['vintedStatus'], rec['location'] or '?'), rec['vintedUrl'], rec['id'])
             return
@@ -574,12 +600,12 @@ class Service:
         if self.live:
             with lock:
                 self.state['queue'].append({'vintedId': rec['vintedId'], 'title': rec['title'], 'url': rec['vintedUrl'], 'location': rec['location'], 'queued': now(), 'done': False, 'alerted': False, 'ebayId': rec['ebayItemId']})
-            self.note('  eBay sale: "%s" -> queued Vinted hide (%s)' % (rec['title'][:60], rec['vintedId']))
+            self.note('  eBay sale: "%s" -> queued Vinted delete (%s)' % (rec['title'][:60], rec['vintedId']))
             self.act('hide-vinted', rec, rec['ebayItemId'], 'queued')
         else:
-            self.note('  eBay sale: "%s" -> WOULD hide on Vinted (%s)' % (rec['title'][:60], rec['vintedId']))
+            self.note('  eBay sale: "%s" -> WOULD delete on Vinted (%s)' % (rec['title'][:60], rec['vintedId']))
             self.act('hide-vinted', rec, rec['ebayItemId'], 'watch-only')
-            self.tell('Sold on eBay: ' + rec['title'][:60], 'Watch-only: hide or delete it on Vinted yourself. Location %s.' % (rec['location'] or '?'), click=rec['vintedUrl'], key='w-ebay:' + rec['id'])
+            self.tell('Sold on eBay: ' + rec['title'][:60], 'Watch-only: delete it on Vinted yourself. Location %s.' % (rec['location'] or '?'), click=rec['vintedUrl'], key='w-ebay:' + rec['id'])
 
     def zero_on_ebay(self, rec):
         if not rec['ebayItemId'] and rec.get('relistTo'):
@@ -733,7 +759,7 @@ class Service:
         hit = exact[0] if exact else (near[0][1] if near else None)
         if not hit: return False
         if not self.dry: log('eBay order %s: %s (item %s) - NOT marked as cross-listed; Vinted listing with %s title: %s - alert only, nothing changed' % (oid, title[:60], iid, 'the same' if exact else 'a similar', hit.get('id')))
-        self.tell('Sold on eBay - on Vinted too? ' + title[:60], 'eBay order %s. This item is not marked as cross-listed, so nothing was changed. %s: "%s". Hide it only if it is the same item.'
+        self.tell('Sold on eBay - on Vinted too? ' + title[:60], 'eBay order %s. This item is not marked as cross-listed, so nothing was changed. %s: "%s". Delete it only if it is the same item.'
                   % (oid, ('%d active Vinted listings have the same title, e.g.' % len(exact)) if len(exact) > 1 else ('An active Vinted listing has the same title' if exact else 'The closest active Vinted listing is'), (hit.get('title') or '')[:70]),
                   click=hit.get('url') or 'https://www.vinted.com/member/3201332793', key='wtwin:%s:%s' % (oid, iid), high=True)
         return True
@@ -788,18 +814,21 @@ class Service:
             recs = self.links.for_photo_codes(m['codes'])
             unmatched = [c for c in m['codes'] if not self.links.by_photo.get(c)]
             for rec in recs: self.sold_on('vinted', rec, m['id'])
-            if unmatched:
-                # fall back to an exact title match before bothering Doug
-                left = []
-                for t in m['titles']:
-                    hit = self.links.by_title.get(norm_title(t), [])
-                    if len(hit) == 1 and hit[0]['id'] not in [r['id'] for r in recs]: self.sold_on('vinted', hit[0], m['id'])
-                    elif not hit: left.append(t)
-                if (left or not m['titles']) and len(recs) < len(m['codes']):
-                    todo = left or ['']
-                    for t in todo:
-                        if not self.unlinked_vinted_sale(t, m['id'], unmatched):
-                            self.tell('Check Vinted sale: ' + name, 'This Vinted listing could not be matched to anything. If the item is also on eBay, end it there.', key='nomatch:' + m['id'], high=True)
+            if unmatched and len(recs) < len(m['codes']):
+                # 0.4.8: NO title fallback (Doug 2026-11-17: a matching title is never proof).  The photo was not recognized, so nothing
+                # is changed here.  Doug is told which record / live eBay listing carries that title, and the closet read asked for above
+                # settles it by the listing's own id: an exact pair then comes off eBay through the backstop.
+                have = [r['id'] for r in recs]; have_t = [norm_title(r['title']) for r in recs]
+                todo = [t for t in m['titles'] if norm_title(t) not in have_t] or ['']
+                for t in todo:
+                    hit = [h for h in self.links.by_title.get(norm_title(t), []) if h['id'] not in have and h.get('ebayItemId')] if t else []
+                    if hit:
+                        self.note('  Vinted sale: "%s" - photo not recognized; same title in Mojonator on eBay %s - alert only, nothing changed' % (t[:60], ', '.join(h['ebayItemId'] for h in hit[:4])))
+                        self.tell('Sold on Vinted - on eBay too? ' + t[:45], 'The photo in the sale email was not recognized, so nothing was changed. Mojonator has this title on eBay listing%s %s. If it is a marked pair it comes off eBay by itself after the closet check in a few minutes and you get that alert; otherwise end it only if it is the same item.'
+                                  % ('s' if len(hit) > 1 else '', ', '.join('%s (%s)' % (h['ebayItemId'], h['location'] or '?') for h in hit[:4])),
+                                  click='https://www.ebay.com/itm/' + hit[0]['ebayItemId'], key='nophoto:' + m['id'], high=True)
+                    elif not self.unlinked_vinted_sale(t, m['id'], unmatched):
+                        self.tell('Check Vinted sale: ' + name, 'This Vinted listing could not be matched to anything. If the item is also on eBay, end it there.', key='nomatch:' + m['id'], high=True)
         self.state['mail_checked'] = now()
         return len(raws), new
 
@@ -906,7 +935,7 @@ class Service:
                 if q['done'] or q.get('alerted') or self.backup: continue  # backup: the 'browser not answering' alert below covers it
                 if now() - q['queued'] > mins * 60:
                     q['alerted'] = True
-                    self.alerts.send('Hide on Vinted: ' + q['title'][:60], 'Sold on eBay. The automatic hide has not happened in %d min. Hide or delete it on Vinted. Location %s.' % (mins, q.get('location') or '?'), click=q['url'], high=True)
+                    self.alerts.send('Delete on Vinted: ' + q['title'][:60], 'Sold on eBay. The automatic delete has not happened in %d min. Delete it on Vinted. Location %s.' % (mins, q.get('location') or '?'), click=q['url'], high=True)
             self.state['queue'] = [q for q in self.state['queue'] if not (q['done'] and now() - q['queued'] > 7 * 86400)]
             rl = self.state.get('relists') or {}
             for k, j in list(rl.items()):
@@ -1001,21 +1030,25 @@ def make_handler(svc):
                 try: body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
                 except Exception: body = {}
                 vid = str(body.get('vintedId') or ''); good = bool(body.get('ok')); acted = body.get('acted', True)
+                did = 'deleted' if body.get('deleted') else 'hidden'  # 0.4.8: helper 0.5.1 deletes; an older helper still hides and says so here
                 with lock:
                     svc.state['browser_seen'] = now()
                     for x in svc.state['queue']:
                         if x['vintedId'] == vid and not x['done']:
                             if good: x['done'] = True
-                            if good and acted: svc.want_sync('Vinted listing hidden')
-                            log('Vinted hide %s: %s %s' % (vid, ('confirmed hidden' if acted else 'was already off sale, nothing to do -') if good else 'FAILED', body.get('detail') or ''))
-                            record_action('hide-vinted', x['title'], x.get('ebayId', ''), vid, ('hidden (checked)' if acted else 'already off sale') if good else 'FAILED ' + str(body.get('detail') or '')[:150])
+                            if good and acted: svc.want_sync('Vinted listing ' + did)
+                            log('Vinted take-down %s: %s %s' % (vid, (('confirmed ' + did) if acted else 'was already off sale, nothing to do -') if good else 'FAILED', body.get('detail') or ''))
+                            record_action('hide-vinted', x['title'], x.get('ebayId', ''), vid, ((did + ' (checked)') if acted else 'already off sale') if good else 'FAILED ' + str(body.get('detail') or '')[:150])
+                            if good and acted and did == 'hidden' and not x.get('old_helper'):
+                                x['old_helper'] = True
+                                svc.alerts.send('Vinted helper is out of date on the %s' % svc.pc, 'It HID a sold listing instead of deleting it (%s). Update the Chrome helper to 0.5.1 and delete that listing on Vinted.' % x['title'][:60], click=x['url'], key='oldhelper', high=True, repeat_hours=24)
                             if good and acted and svc.backup:
-                                svc.alerts.send('BACKUP hid it on Vinted: ' + x['title'][:50], 'Sold on eBay. The X51 had not hidden it on Vinted, so the %s did. Check the X51.' % svc.pc, click=x['url'], high=True)
+                                svc.alerts.send('BACKUP %s it on Vinted: ' % ('deleted' if did == 'deleted' else 'hid') + x['title'][:50], 'Sold on eBay. The X51 had not taken it off Vinted, so the %s did (%s). Check the X51.' % (svc.pc, did), click=x['url'], high=True)
                             elif good:
-                                svc.ok_note('ebay', x['title'], 'Sold on eBay. Vinted listing %s. Location %s.' % ('hidden and checked' if acted else 'is off sale (checked by the %s)' % svc.pc, x.get('location') or '?'), x['url'], vid)
+                                svc.ok_note('ebay', x['title'], 'Sold on eBay. Vinted listing %s. Location %s.' % ((did + ' and checked') if acted else 'is off sale (checked by the %s)' % svc.pc, x.get('location') or '?'), x['url'], vid)
                             if not good and not x.get('alerted'):
                                 x['alerted'] = True
-                                svc.alerts.send('Hide on Vinted: ' + x['title'][:60], 'Sold on eBay. The automatic hide failed (%s). Hide or delete it on Vinted.' % str(body.get('detail') or '')[:100], click=x['url'], high=True)
+                                svc.alerts.send('Delete on Vinted: ' + x['title'][:60], 'Sold on eBay. The automatic delete failed (%s). Delete it on Vinted.' % str(body.get('detail') or '')[:100], click=x['url'], high=True)
                     svc.save()
                 self._send(200, {'ok': True})
             elif self.path.startswith('/wardrobe'):  # 0.3.0: what the browser helper sees on the Vinted profile right now
