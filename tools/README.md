@@ -19,8 +19,8 @@ The low-token eBay → Vinted route, proven on the 2026-11-06/07 CD runs. Nothin
    - **Photos:** download the main photo of every job and look at it; the artist and album on the case must match the title.
      Only then set `photosChecked: true`. A mismatch is reported to Doug, not listed.
 1. Prepare the job list (`ebayQty` and `photosChecked: true` from step 0, eBay item id, **eBay SKU** (required — the runner appends ` - SKU` to the end of every Vinted title, since Vinted has no SKU field; rule from 2026-11-08, new listings only), title, description, Doug's price, condition, media, eBay photo URLs — **front cover first**).
-2. In the vinted.com tab: load the runner, then `MojoVintedRunner.start(jobs)` — returns at once; it lists one item per minute in the background.
-3. Wait (≈1 min per item), then read `MojoVintedRunner.status()` **once**.
+2. In the vinted.com tab: load the runner, then `MojoVintedRunner.start(jobs)` — returns at once; it lists in the background with a random wait after every listing (3 to 7 minutes unless the run sets another range with `{gapMinSec, gapMaxSec}`; a fixed gap is refused).
+3. Wait (about 5 min per item at the default pace; `start()` returns `etaMin`), then read `MojoVintedRunner.status()` **once**.
 4. `MojoVintedRunner.dupCheck()` — duplicate active titles on the profile.
 5. End the whole batch on eBay in ONE call: `cd "$HOME/mnt/Mojo Lister" && python3 "Claude outputs/tools/ebaytrade.py" end <id> <id> …`
 6. Pull sheet by eBay SKU/crate for Doug.
@@ -45,7 +45,7 @@ Picture Services and writes a `vinted-*.json` job file (copy in `Mojo Lister\dat
 - Jobs carry `vintedOnly: true` + `draftId` — no eBay listing, so no ebayQty check and nothing to end on eBay.
 - REQUIRED last step for these too: put each one in the mark-run file as `{ "vintedOnly": true, "vintedId", "draftId", "sku", "upc", "title", "price", "cost" }`. Mojonator then makes it its OWN new record (vinted-merge v7). A new item is never the eBay listing with the same title, even an identical tape - an identical copy going to eBay is handled by Doug raising that listing's quantity.
 - Price is what Doug typed (no floor, no $4.99 math), rounded to the nearest whole dollar.
-- Conditions: Like New -> New without tags, Very Good -> Very good, Good -> Good, Brand New -> New with tags, Acceptable -> flagged.
+- Conditions: Like New -> Very good (rule of 2026-11-21), Very Good -> Very good, Good -> Good, Brand New -> New with tags, Acceptable -> flagged. "New without tags" only for an item Doug names before the run - set `condition: 'new without tags'` on that job by hand.
 - Before `start()`: view each main photo against the title, check edition/UPC against the case photo, fill any
   `needs` (missing SKU, DVD/Blu-ray catalogId, Acceptable grade), then set `photosChecked: true` per job.
 - Descriptions: title + UPC + tracklist — NO case line (he swaps broken cases).
@@ -70,3 +70,7 @@ The Chrome helper (crosslist-sync/vinted-hider.user.js) repeats this from the ru
 
 
 **Prices (rule from Dec 6, 2026):** the runner rounds every Vinted price to the nearest whole dollar (half up, minimum $1) before posting, whatever price a job carries, so no cents ever reach Vinted.
+
+**Pacing (rules from Nov 21 and Dec 13, 2026, built in as runner v5 on Dec 18):** every wait between listings is random. Default 3 to 7 minutes. A run can pass `MojoVintedRunner.start(jobs, {fresh:true, gapMinSec:180, gapMaxSec:420})`; the runner refuses a gap under 60 s or a range narrower than 60 s. `status()` shows the range, the gaps used so far and when the next listing is due.
+
+**Test (no Vinted, made-up items):** `node tools/tests/vinted-runner.test.js`
