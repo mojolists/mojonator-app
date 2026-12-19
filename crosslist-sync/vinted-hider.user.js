@@ -1,20 +1,20 @@
 // ==UserScript==
 // @name         Mojo Crosslist - Vinted hider
 // @namespace    https://mojolists.com/
-// @version      0.5.0
-// @description  Nothing on a clock: touches Vinted only when something happened. Hides a Vinted listing when the Crosslist Sync program on this PC says its twin sold on eBay, puts a spare copy back up on Vinted after a Vinted sale, and reads the closet once (a few random minutes later) when the program asks after a sale, a shipping label, a hide, a relist or a new listing run.
+// @version      0.5.1
+// @description  Nothing on a clock: touches Vinted only when something happened. Deletes (never hides) a Vinted listing when the Crosslist Sync program on this PC says its exact twin sold on eBay, puts a spare copy back up on Vinted after a Vinted sale, and reads the closet once (a few random minutes later) when the program asks after a sale, a shipping label, a hide, a relist or a new listing run.
 // @match        https://www.vinted.com/*
 // @grant        GM_xmlhttpRequest
 // @connect      127.0.0.1
 // @connect      api.github.com
-// @require      https://mojolists.com/mojonator-app/vinted-merge.js?v=145
+// @require      https://mojolists.com/mojonator-app/vinted-merge.js?v=146
 // @run-at       document-idle
 // @updateURL    https://raw.githubusercontent.com/mojolists/mojonator-app/main/crosslist-sync/vinted-hider.user.js
 // @downloadURL  https://raw.githubusercontent.com/mojolists/mojonator-app/main/crosslist-sync/vinted-hider.user.js
 // ==/UserScript==
 /* Runs only in the top window of a signed-in vinted.com tab. Every 3 minutes it asks the local program
-   (http://127.0.0.1:8765) for listings to hide, hides each with Vinted's own request
-   (PUT /api/v2/items/{id}/is_hidden), checks the listing really is hidden, and reports back.
+   (http://127.0.0.1:8765) for listings to take off Vinted, deletes each with Vinted's own request
+   (0.5.1: POST /api/v2/items/{id}/delete - never a hide), checks the listing really is gone, and reports back.
    In watch-only mode the program hands it nothing, so it only checks in.
    One tab does the work at a time (a lock in localStorage), and it stops on any Vinted check page.
    0.3.0: the same tab also keeps Mojonator's Vinted links and cross-listed marks current - see mojoSync() below.
@@ -26,7 +26,12 @@
      - a listing run's pairs go to Mojonator straight from this browser's run records, with no Vinted read at all
      - the tab no longer reloads itself every ~30 minutes; only when it cannot reach the program, at most once an hour,
        or before Vinted work if the page is more than 6 hours old
-   The 3-minute check-in only talks to the program on this PC (127.0.0.1), never to Vinted. */
+   The 3-minute check-in only talks to the program on this PC (127.0.0.1), never to Vinted.
+   0.5.1 (Doug's rule of 2026-12-04, built in 2026-12-18): a Vinted listing whose twin sold on eBay is DELETED, not hidden
+     (POST /api/v2/items/{id}/delete, the request the Dec 4 and rotation pulls used), then checked: its edit form must answer 404.
+     A listing that is already sold on Vinted is never deleted (that is a double sale - the program alerts). A listing an
+     older helper left hidden is deleted too. No hide request is sent any more. The id is written to localStorage
+     __mojo_vinted_removed first, so Mojonator records it as removed on purpose. */
 (function () {
   'use strict';
   if (window.top !== window.self) return;
@@ -67,22 +72,28 @@
       var r = await vfetch('/api/v2/wardrobe/' + MEMBER + '/items?page=' + p + '&per_page=96&order=newest_first', { headers: { accept: 'application/json' } });
       if (!r.ok) throw new Error('wardrobe ' + r.status);
       var j = await r.json(), items = j.items || [];
-      for (var i = 0; i < items.length; i++) if (String(items[i].id) === String(id)) return items[i].is_hidden ? 'hidden' : (items[i].is_closed ? 'closed' : 'visible');
+      for (var i = 0; i < items.length; i++) if (String(items[i].id) === String(id)) return items[i].is_closed ? 'closed' : (items[i].is_hidden ? 'hidden' : 'visible'); // 0.5.1: sold wins over hidden - a sold listing is never deleted
       if (!items.length || p >= ((j.pagination || {}).total_pages || 1)) break;
     }
     return 'gone';
   }
-  async function hide(id) {
+  async function formGone(id) { // the listing's own edit form answers 404 only once the listing is deleted
+    var g = await vfetch('/api/v2/item_upload/items/' + id, { headers: { accept: 'application/json' }, credentials: 'include' });
+    if (g.status === 403 || g.status === 429) throw new Error('Vinted refused (' + g.status + ') - possible check page');
+    return g.status === 404;
+  }
+  /* 0.5.1: take a listing off Vinted after its twin sold on eBay = DELETE it (Doug 2026-12-04: "deleted, not hidden"). */
+  async function takeDown(id) {
     var token = csrf(); if (!token) throw new Error('not signed in to Vinted (no page token)');
-    var before = await isHidden(id); // 0.2.0: look first - the other PC (or Doug) may already have dealt with it
-    if (before !== 'visible') return { st: before, acted: false };
-    var r = await vfetch('/api/v2/items/' + id + '/is_hidden', { method: 'PUT', headers: hdrs(),
-      body: JSON.stringify({ is_hidden: true }) });
+    var before = await isHidden(id); // look first - the other PC (or Doug) may already have dealt with it
+    if (before === 'gone' || before === 'closed') return { st: before, acted: false }; // gone = nothing to do; closed = SOLD on Vinted, never deleted
+    var rm = lget('__mojo_vinted_removed', []);
+    if (!rm.some(function (x) { return String((x && x.id) || x) === String(id); })) { rm.push({ id: String(id), at: new Date().toISOString(), why: 'sold on eBay' }); lset('__mojo_vinted_removed', rm.slice(-2000)); }
+    var r = await vfetch('/api/v2/items/' + id + '/delete', { method: 'POST', headers: hdrs(), body: '{}' });
     if (r.status === 403 || r.status === 429) throw new Error('Vinted refused (' + r.status + ') - possible check page');
-    if (!r.ok && r.status !== 404) throw new Error('hide HTTP ' + r.status);
-    var st = await isHidden(id);
-    if (st === 'visible') throw new Error('still visible after hide');
-    return { st: st, acted: true }; // hidden | closed (sold on Vinted) | gone (deleted)
+    if (!r.ok && r.status !== 404) throw new Error('delete HTTP ' + r.status);
+    if (!(await formGone(id))) throw new Error('still on Vinted after delete');
+    return { st: 'deleted', acted: true };
   }
   /* 0.3.8 (Doug 2026-12-07): "if one of these sells on Vinted, it goes back up on Vinted automatically". The program hands over a sold
      Vinted listing whose eBay listing still has copies. This copies it as a NEW listing - same title (with the eBay SKU at the end),
@@ -180,7 +191,7 @@
     busy = true;
     for (var i = 0; i < list.length; i++) {
       var it = list[i];
-      try { var h = await hide(it.vintedId), st = h.st; await local('POST', '/done', { vintedId: it.vintedId, ok: st !== 'closed', acted: h.acted, detail: st === 'closed' ? 'already SOLD on Vinted' : st }); }
+      try { var h = await takeDown(it.vintedId), st = h.st; await local('POST', '/done', { vintedId: it.vintedId, ok: st !== 'closed', acted: h.acted, deleted: st === 'deleted', detail: st === 'closed' ? 'already SOLD on Vinted' : st }); }
       catch (e) { try { await local('POST', '/done', { vintedId: it.vintedId, ok: false, detail: String(e.message || e) }); } catch (e2) {} break; } // stop on the first failure
       await sleep(20000 + Math.random() * 20000); // unhurried, like a person
     }
